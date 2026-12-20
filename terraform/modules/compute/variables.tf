@@ -52,21 +52,42 @@ variable "cognito_user_pool_client_id" {
 
 variable "vapid_public_key" {
   type        = string
-  description = "VAPID Public Key for Web Push"
-  default     = "BOIrktuQCHHiOWcKICA7YEwdKJf8WNYCmBS_PI338wnaB9VqXPQfCRwTN5NLYokujXBp5pdD83av6DACG2rAYok"
+  description = "VAPID Public Key for Web Push (injected via TF_VAR / secrets manager)"
+  default     = ""
 }
 
 variable "vapid_private_key" {
   type        = string
-  description = "VAPID Private Key for Web Push"
+  description = "VAPID Private Key for Web Push (injected via TF_VAR / secrets manager)"
   sensitive   = true
-  default     = "oJXO_P5wuj45JaC8taPC1E3pPR8Hu1zi_kAiv5yAaNg"
+  default     = ""
 }
 
 variable "vapid_subject" {
   type        = string
   description = "VAPID Subject mailto"
   default     = "mailto:contacto@franciscojgh.com"
+}
+
+variable "app_base_url" {
+  type        = string
+  description = "Public frontend base URL used in emails/links"
+  default     = "https://dsty3j5u0b31g.cloudfront.net"
+}
+
+variable "ses_from_email" {
+  type        = string
+  description = "Verified SES sender address"
+  default     = "contacto@franciscojgh.com"
+}
+
+variable "cors_origins" {
+  type        = list(string)
+  description = "Explicit CORS allowlist for the HTTP API and Express"
+  default = [
+    "https://jobnet.franciscojgh.com",
+    "https://dsty3j5u0b31g.cloudfront.net"
+  ]
 }
 
 variable "gemini_api_key" {

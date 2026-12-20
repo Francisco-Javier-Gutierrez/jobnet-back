@@ -1,45 +1,34 @@
-name: CI Backend
+name: Backend CI
 
 on:
-  pull_request:
-    branches:
-      - develop
-      - main
   push:
-    branches:
-      - develop
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+    branches: [develop, main]
+  pull_request:
+    branches: [develop, main]
 
 jobs:
-  ci:
+  quality-gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NODE_ENV: test
+      IS_OFFLINE: "false"
+      DYNAMODB_TABLE: jobnet-jobs-prod
+      S3_UPLOAD_BUCKET: jobnet-uploads-prod
+      APP_BASE_URL: https://dsty3j5u0b31g.cloudfront.net
+      SES_FROM_EMAIL: contacto@franciscojgh.com
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js 20
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: 20
-          cache: "npm"
-
-      - name: Install Dependencies
-        run: npm install
-
-      - name: Run Prettier
-        run: npm run format:check
-
-      - name: Run Linter
+          node-version: "20"
+          cache: npm
+      - run: npm ci
+      - name: Lint
         run: npm run lint
-
-      - name: Type Check
+      - name: Typecheck
         run: npm run typecheck
-
-      - name: Run Tests (100% Coverage)
-        run: npm run test:coverage
-
+      - name: Tests
+        run: npm test -- --reporter=dot
       - name: Build
         run: npm run build

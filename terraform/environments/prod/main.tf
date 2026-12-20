@@ -16,7 +16,7 @@ terraform {
 }
 
 provider "aws" {
-  region  = "us-east-1"
+  region = "us-east-1"
 
   ignore_tags {
     keys = ["Environment", "ManagedBy", "Project"]
@@ -31,9 +31,49 @@ variable "google_client_id" {
 
 variable "google_client_secret" {
   type        = string
-  default     = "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"
+  default     = ""
   sensitive   = true
-  description = "Client Secret de OAuth 2.0 de Google Cloud Console"
+  description = "Client Secret de OAuth 2.0 de Google Cloud Console (TF_VAR_google_client_secret)"
+}
+
+variable "vapid_public_key" {
+  type        = string
+  default     = ""
+  description = "VAPID Public Key for Web Push"
+}
+
+variable "vapid_private_key" {
+  type        = string
+  default     = ""
+  sensitive   = true
+  description = "VAPID Private Key for Web Push"
+}
+
+variable "vapid_subject" {
+  type        = string
+  default     = "mailto:contacto@franciscojgh.com"
+  description = "VAPID Subject"
+}
+
+variable "app_base_url" {
+  type        = string
+  default     = "https://dsty3j5u0b31g.cloudfront.net"
+  description = "Public frontend base URL"
+}
+
+variable "ses_from_email" {
+  type        = string
+  default     = "contacto@franciscojgh.com"
+  description = "SES verified sender"
+}
+
+variable "cors_origins" {
+  type = list(string)
+  default = [
+    "https://jobnet.franciscojgh.com",
+    "https://dsty3j5u0b31g.cloudfront.net"
+  ]
+  description = "Explicit CORS allowlist"
 }
 
 variable "deepseek_api_key" {
@@ -114,15 +154,22 @@ module "compute" {
   cognito_user_pool_client_id = module.infrastructure.user_pool_client_id
   dist_zips_path              = abspath("${path.root}/../../../dist/zips")
 
-  deepseek_api_key            = var.deepseek_api_key
-  deepseek_api_url            = var.deepseek_api_url
-  gemini_api_key              = var.gemini_api_key
-  gemini_api_url              = var.gemini_api_url
-  ai_provider                 = var.ai_provider
-  ai_moderation_provider      = var.ai_moderation_provider
-  ai_moderation_model         = var.ai_moderation_model
-  ai_reasoning_provider       = var.ai_reasoning_provider
-  ai_reasoning_model          = var.ai_reasoning_model
+  vapid_public_key  = var.vapid_public_key
+  vapid_private_key = var.vapid_private_key
+  vapid_subject     = var.vapid_subject
+  app_base_url      = var.app_base_url
+  ses_from_email    = var.ses_from_email
+  cors_origins      = var.cors_origins
+
+  deepseek_api_key       = var.deepseek_api_key
+  deepseek_api_url       = var.deepseek_api_url
+  gemini_api_key         = var.gemini_api_key
+  gemini_api_url         = var.gemini_api_url
+  ai_provider            = var.ai_provider
+  ai_moderation_provider = var.ai_moderation_provider
+  ai_moderation_model    = var.ai_moderation_model
+  ai_reasoning_provider  = var.ai_reasoning_provider
+  ai_reasoning_model     = var.ai_reasoning_model
 }
 
 output "user_pool_id" {
@@ -199,4 +246,8 @@ output "lambda_post_confirmation_arn" {
 
 output "lambda_suspension_expiry_arn" {
   value = module.compute.lambda_suspension_expiry_arn
+}
+
+output "lambda_terms_sync_name" {
+  value = module.compute.lambda_terms_sync_name
 }
