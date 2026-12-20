@@ -24,7 +24,7 @@ jobs:
       - name: Typecheck & Compile TypeScript
         run: npm run build
 
-      - name: Bundle & Package 5 Express/Event Lambdas
+      - name: Bundle & Package 7 Express/Event Lambdas
         run: |
           mkdir -p dist/zips
           for item in \
@@ -32,7 +32,9 @@ jobs:
             "src/lambdaWs.ts:ws" \
             "src/handlers/wsAuthorizer.ts:wsAuthorizer" \
             "src/handlers/postConfirmation.ts:postConfirmation" \
-            "src/lambdaSuspensionExpiry.ts:suspensionExpiry"; do
+            "src/handlers/customMessage.ts:customMessage" \
+            "src/lambdaSuspensionExpiry.ts:suspensionExpiry" \
+            "src/infrastructure/lambda/terms-sync.ts:termsSync"; do
             entry="${item%%:*}"
             name="${item##*:}"
             mkdir -p "dist/lambdas/$name"
@@ -64,10 +66,14 @@ jobs:
           cd terraform/environments/prod
           terraform init -input=false
 
-      - name: Terraform Apply (Infra + Compute 5 Lambdas + APIs)
+      - name: Terraform Apply (Infra + Compute 7 Lambdas + APIs)
         env:
           TF_VAR_deepseek_api_key: ${{ secrets.DEEPSEEK_API_KEY }}
           TF_VAR_gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+          TF_VAR_vapid_public_key: ${{ secrets.VAPID_PUBLIC_KEY }}
+          TF_VAR_vapid_private_key: ${{ secrets.VAPID_PRIVATE_KEY }}
+          TF_VAR_vapid_subject: ${{ secrets.VAPID_SUBJECT }}
+          TF_VAR_google_client_secret: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           TF_VAR_deepseek_api_url: ${{ vars.DEEPSEEK_API_URL || 'https://api.deepseek.com/chat/completions' }}
           TF_VAR_gemini_api_url: ${{ vars.GEMINI_API_URL || 'https://generativelanguage.googleapis.com/v1beta/models' }}
           TF_VAR_ai_provider: ${{ vars.AI_PROVIDER || 'deepseek' }}
@@ -80,6 +86,20 @@ jobs:
           terraform apply -auto-approve -input=false
           echo "HTTP_API_URL=$(terraform output -raw http_api_url)" >> $GITHUB_ENV
           echo "WS_API_URL=$(terraform output -raw ws_api_url)" >> $GITHUB_ENV
+          echo "USER_POOL_ID=$(terraform output -raw user_pool_id)" >> $GITHUB_ENV
+
+      - name: Link Cognito Lambda Triggers
+        run: |
+          POST_CONFIRM_ARN=$(aws lambda get-function --function-name "jobnet-post-confirmation-prod" --query "Configuration.FunctionArn" --output text)
+          CUSTOM_MSG_ARN=$(aws lambda get-function --function-name "jobnet-custom-message-prod" --query "Configuration.FunctionArn" --output text)
+          if [ -z "$USER_POOL_ID" ] || [ -z "$POST_CONFIRM_ARN" ] || [ -z "$CUSTOM_MSG_ARN" ]; then
+            echo "Missing user pool or Lambda ARN" >&2
+            exit 1
+          fi
+          aws cognito-idp update-user-pool \
+            --user-pool-id "$USER_POOL_ID" \
+            --lambda-config "PostConfirmation=$POST_CONFIRM_ARN,CustomMessage=$CUSTOM_MSG_ARN" > /dev/null
+          echo "Cognito triggers linked (PostConfirmation + CustomMessage)."
 
       - name: Verify API Health Endpoint
         run: |
