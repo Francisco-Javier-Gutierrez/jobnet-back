@@ -33,7 +33,17 @@ output "lambda_post_confirmation_arn" {
   value       = aws_lambda_function.post_confirmation.arn
 }
 
+output "lambda_custom_message_arn" {
+  description = "ARN of the Cognito CustomMessage Lambda"
+  value       = aws_lambda_function.custom_message.arn
+}
+
 output "lambda_suspension_expiry_arn" {
   description = "ARN of the DynamoDB stream suspension expiry Lambda"
   value       = aws_lambda_function.suspension_expiry.arn
+}
+
+output "lambda_terms_sync_name" {
+  description = "Name of the dedicated Terms sync Lambda"
+  value       = aws_lambda_function.terms_sync.function_name
 }

@@ -1,26 +1,25 @@
 import { Router } from "express";
-import { adaptHandler } from "../middlewares/adapter";
+import { adaptHandler } from "../infrastructure/express/lambda-adapter";
+import { getJobs, getJobById } from "../modules/jobs/presentation/vacancy-query.controller";
 import {
-  getJobs,
-  getJobById,
   createJob,
   updateJob,
   deleteJob,
-  checkVacancyExpirations,
-} from "../handlers/jobs/vacancies";
+} from "../modules/jobs/presentation/vacancy-command.controller";
+import { checkVacancyExpirations } from "../modules/jobs/presentation/vacancy-expiration.controller";
 import {
   toggleLikeJob,
   addCommentJob,
   deleteCommentJob,
   toggleBookmarkJob,
   shareJob,
-} from "../handlers/jobs/interactions";
+} from "../modules/social/presentation/job-interactions.controller";
+import { applyToJob } from "../modules/applications/presentation/application-apply.controller";
 import {
-  applyToJob,
   getJobApplicants,
   getJobAiRanking,
-  rankJobApplicantsWithAi,
-} from "../handlers/applications";
+} from "../modules/applications/presentation/application-query.controller";
+import { rankJobApplicantsWithAi } from "../modules/applications/presentation/application-command.controller";
 
 const router = Router();
 

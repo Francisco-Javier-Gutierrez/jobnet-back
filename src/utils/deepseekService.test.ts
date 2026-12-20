@@ -2,9 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   moderateTextWithDeepSeek,
   moderateImageWithDeepSeek,
-  moderateDocumentWithDeepSeek,
   rankCandidatesForVacancyWithDeepSeek,
-  DEFAULT_DEEPSEEK_API_KEY,
 } from "./deepseekService";
 
 describe("DeepSeek AI Service - Moderation & ATS Ranking", () => {

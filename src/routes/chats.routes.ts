@@ -1,6 +1,9 @@
 import { Router } from "express";
-import { adaptHandler } from "../middlewares/adapter";
-import { getChatMessages, sendChatMessageHttp } from "../handlers/wsHandlers";
+import { adaptHandler } from "../infrastructure/express/lambda-adapter";
+import {
+  getChatMessages,
+  sendChatMessageHttp,
+} from "../modules/messaging/presentation/chat-http.controller";
 
 const router = Router();
 

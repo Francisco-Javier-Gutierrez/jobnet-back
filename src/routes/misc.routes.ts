@@ -1,13 +1,14 @@
 import { Router } from "express";
-import { adaptHandler } from "../middlewares/adapter";
-import { getTermsVersion } from "../handlers/admin";
-import { getVapidPublicKey, listProfiles } from "../handlers/profile";
-import { getUserAiCooldown } from "../handlers/applications";
+import { adaptHandler } from "../infrastructure/express/lambda-adapter";
+import { getTermsVersion } from "../modules/admin/presentation/terms.controller";
+import { getVapidPublicKey } from "../modules/notifications/presentation/push-subscriptions.controller";
+import { listProfiles } from "../modules/identity/presentation/profile.controller";
+import { getUserAiCooldown } from "../modules/applications/presentation/application-query.controller";
 import {
   getUploadPresignedUrl,
   getViewPresignedUrl,
   sendNotificationEmail,
-} from "../handlers/jobs/uploads";
+} from "../modules/storage/presentation/uploads.controller";
 
 const router = Router();
 

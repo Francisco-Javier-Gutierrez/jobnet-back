@@ -212,6 +212,30 @@ describe("wsAuthorizer handler", () => {
     expect(res.principalId).toBe("mock-user-id");
   });
 
+  it("should not grant moderator for substring scopes or groups and must deny when pool is missing in prod", async () => {
+    mockVerify.mockResolvedValueOnce({
+      sub: "substring-user",
+      scope: "openid jobnet/administration jobnet/modeling",
+      "cognito:groups": ["MODEL_TEAM"],
+    });
+    const substringRes = await handler({
+      queryStringParameters: { token: "token" },
+      headers: {},
+      methodArn: "arn:aws:execute-api:us-east-1:123456789012:api/stage/$connect",
+    });
+    expect(substringRes.policyDocument.Statement[0].Effect).toBe("Allow");
+    expect(substringRes.context.role).toBe("USER");
+
+    delete process.env.COGNITO_USER_POOL_ID;
+    process.env.IS_OFFLINE = "false";
+    const missingPoolRes = await handler({
+      queryStringParameters: { token: "local-token" },
+      headers: { "x-user-role": "ADMIN" },
+      methodArn: "arn:aws:execute-api:us-east-1:123456789012:api/stage/$connect",
+    });
+    expect(missingPoolRes.policyDocument.Statement[0].Effect).toBe("Deny");
+  });
+
   it("should deny policy on verification failure", async () => {
     mockVerify.mockRejectedValueOnce(new Error("Invalid token signature"));
 

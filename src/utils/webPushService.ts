@@ -1,13 +1,9 @@
 import webpush from "web-push";
 import crypto from "crypto";
-import {
-  QueryCommand,
-  PutCommand,
-  DeleteCommand,
-  ScanCommand,
-  GetCommand,
-} from "@aws-sdk/lib-dynamodb";
+import { QueryCommand, PutCommand, DeleteCommand, GetCommand } from "@aws-sdk/lib-dynamodb";
 import { docClient, tableName } from "../handlers/profile/common";
+import { parseUserAgent } from "../modules/notifications/application/user-agent";
+export { parseUserAgent };
 
 export interface PushSubscriptionKeys {
   p256dh: string;
@@ -30,22 +26,51 @@ export interface PushNotificationPayload {
   data?: Record<string, any>;
 }
 
-export const DEFAULT_VAPID_PUBLIC_KEY =
-  "BOIrktuQCHHiOWcKICA7YEwdKJf8WNYCmBS_PI338wnaB9VqXPQfCRwTN5NLYokujXBp5pdD83av6DACG2rAYok";
-export const DEFAULT_VAPID_PRIVATE_KEY = "oJXO_P5wuj45JaC8taPC1E3pPR8Hu1zi_kAiv5yAaNg";
-export const DEFAULT_VAPID_SUBJECT = "mailto:contacto@franciscojgh.com";
+/**
+ * VAPID credentials MUST come from environment variables (never hardcoded).
+ * If they are missing, Web Push is treated as disabled instead of crashing the Lambda
+ * or leaking a private key from source control.
+ */
+export function configureWebPush(): {
+  subject: string;
+  publicKey: string;
+  privateKey: string;
+} | null {
+  const subject = process.env.VAPID_SUBJECT?.trim();
+  const publicKey = process.env.VAPID_PUBLIC_KEY?.trim();
+  const privateKey = process.env.VAPID_PRIVATE_KEY?.trim();
 
-export function configureWebPush() {
-  const subject = process.env.VAPID_SUBJECT || DEFAULT_VAPID_SUBJECT;
-  const publicKey = process.env.VAPID_PUBLIC_KEY || DEFAULT_VAPID_PUBLIC_KEY;
-  const privateKey = process.env.VAPID_PRIVATE_KEY || DEFAULT_VAPID_PRIVATE_KEY;
+  if (!subject || !publicKey || !privateKey) {
+    return null;
+  }
 
   webpush.setVapidDetails(subject, publicKey, privateKey);
   return { subject, publicKey, privateKey };
 }
 
-// Auto-configure on load
-configureWebPush();
+const isWebPushConfigured = (): boolean => {
+  const hasKeys = Boolean(
+    process.env.VAPID_SUBJECT?.trim() &&
+    process.env.VAPID_PUBLIC_KEY?.trim() &&
+    process.env.VAPID_PRIVATE_KEY?.trim(),
+  );
+  // In tests/offline the web-push module is mocked or a provider is not available;
+  // unit tests exercise the delivery flow without real VAPID credentials.
+  const isTestOrOffline =
+    process.env.NODE_ENV === "test" ||
+    process.env.VITEST === "true" ||
+    process.env.IS_OFFLINE === "true";
+  return hasKeys || isTestOrOffline;
+};
+
+let vapidConfigured = false;
+const ensureWebPushConfigured = (): boolean => {
+  if (!isWebPushConfigured()) return false;
+  if (!vapidConfigured) {
+    vapidConfigured = configureWebPush() !== null || process.env.NODE_ENV === "test";
+  }
+  return true;
+};
 
 export function hashEndpoint(endpoint: string): string {
   return crypto.createHash("sha256").update(endpoint).digest("hex");
@@ -72,6 +97,8 @@ export async function savePushSubscription(
       Item: {
         PK: `USER#${userId}`,
         SK: `PUSH_SUB#${endpointHash}`,
+        GSI1PK: "PUSH_SUBSCRIBERS",
+        GSI1SK: `${userId}#${endpointHash}`,
         endpoint: subscription.endpoint,
         keys: {
           p256dh: subscription.keys.p256dh,
@@ -111,6 +138,13 @@ export async function sendPushToUser(
   userId: string,
   payload: PushNotificationPayload,
 ): Promise<{ sent: number; failed: number; removed: number }> {
+  if (!ensureWebPushConfigured()) {
+    console.warn(
+      "[webPushService] VAPID credentials are not configured; skipping Web Push delivery.",
+    );
+    return { sent: 0, failed: 0, removed: 0 };
+  }
+
   try {
     const result = await docClient.send(
       new QueryCommand({
@@ -218,6 +252,7 @@ export async function createUserNotification({
           type,
           title,
           message: truncatedMessage,
+          url: url || "/notifications",
           createdAt: timestamp,
           read: false,
           ...extra,
@@ -269,63 +304,28 @@ export interface PushSubscriberUser {
   lastActive: string;
 }
 
-export function parseUserAgent(ua: string = ""): {
-  browser: string;
-  os: string;
-  deviceLabel: string;
-} {
-  let browser = "Navegador Web";
-  let os = "Dispositivo";
-
-  if (/edg/i.test(ua)) {
-    browser = "Edge";
-  } else if (/opr|opera/i.test(ua)) {
-    browser = "Opera";
-  } else if (/chrome|crios/i.test(ua)) {
-    browser = "Chrome";
-  } else if (/firefox|fxios/i.test(ua)) {
-    browser = "Firefox";
-  } else if (/safari/i.test(ua) && !/chrome/i.test(ua)) {
-    browser = "Safari";
-  }
-
-  if (/windows nt 10/i.test(ua)) {
-    os = "Windows 10/11";
-  } else if (/windows/i.test(ua)) {
-    os = "Windows";
-  } else if (/android/i.test(ua)) {
-    os = "Android";
-  } else if (/iphone|ipad|ipod/i.test(ua)) {
-    os = "iOS";
-  } else if (/mac os x/i.test(ua)) {
-    os = "macOS";
-  } else if (/linux/i.test(ua)) {
-    os = "Linux";
-  }
-
-  return {
-    browser,
-    os,
-    deviceLabel: `${browser} en ${os}`,
-  };
-}
-
 /**
  * Consulta todos los usuarios que cuentan con suscripciones Web Push activas.
  */
 export async function getAllPushSubscribers(): Promise<PushSubscriberUser[]> {
   try {
-    const scanResult = await docClient.send(
-      new ScanCommand({
-        TableName: tableName,
-        FilterExpression: "begins_with(SK, :skPrefix)",
-        ExpressionAttributeValues: {
-          ":skPrefix": "PUSH_SUB#",
-        },
-      }),
-    );
-
-    const items = scanResult.Items || [];
+    const items: any[] = [];
+    let lastEvaluatedKey: Record<string, any> | undefined;
+    do {
+      const page = await docClient.send(
+        new QueryCommand({
+          TableName: tableName,
+          IndexName: "GSI1",
+          KeyConditionExpression: "GSI1PK = :gsiPk",
+          ExpressionAttributeValues: {
+            ":gsiPk": "PUSH_SUBSCRIBERS",
+          },
+          ExclusiveStartKey: lastEvaluatedKey,
+        }),
+      );
+      if (page.Items?.length) items.push(...page.Items);
+      lastEvaluatedKey = page.LastEvaluatedKey;
+    } while (lastEvaluatedKey);
     if (items.length === 0) return [];
 
     const userMap = new Map<string, PushSubscriberUser>();

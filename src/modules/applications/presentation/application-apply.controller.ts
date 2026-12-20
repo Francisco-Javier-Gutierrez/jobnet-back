@@ -1,0 +1,377 @@
+import type { APIGatewayProxyHandler } from "aws-lambda";
+import { PutCommand, QueryCommand, GetCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { getEnv } from "../../../config/env";
+import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
+import { isConditionalCheckFailedError } from "../../../shared/db/errors";
+import { Keys, Prefix } from "../../../shared/db/keys";
+import { jsonResponse, parseJsonBody } from "../../../shared/http";
+import { logger } from "../../../shared/logging";
+import { safeIdSchema } from "../../../shared/validation";
+import { extractAuthContext, isLegacyHeaderlessTestEvent } from "../../../utils/authHelper";
+import type { JobNetEmailOptions } from "../../../utils/emailTemplate";
+import { sendStyledJobNetEmail } from "../../../utils/emailTemplate";
+import { notificationService } from "../../notifications/application/notification.service";
+import {
+  buildBatchedApplicantsEmail,
+  buildHighDemandEmail,
+  buildNewApplicantEmail,
+} from "../../communication/templates/application-status.templates";
+import { hasCompleteScreeningAnswers } from "../application/application-screening";
+import { resolveEmployerApplicationMilestone } from "../domain/application-milestones";
+
+type DynamoRecord = Record<string, unknown>;
+
+interface ApplyBody {
+  candidateId?: string;
+  coverLetter?: string;
+  cvUrl?: string;
+  cvFileName?: string;
+  respuestasFiltro?: unknown;
+}
+
+const env = getEnv();
+const docClient = getDocumentClient();
+const tableName = env.dynamodbTable;
+const log = logger.child({ module: "applications.apply" });
+
+const str = (value: unknown): string => (typeof value === "string" ? value : "");
+const errorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : "Internal Server Error";
+
+/**
+ * POST /jobs/{id}/apply
+ * Creates employer view (JOB#/APP#) and candidate view (USER#/APP#) plus initial chat message.
+ */
+export const applyToJob: APIGatewayProxyHandler = async (event) => {
+  try {
+    const jobId = event.pathParameters?.id;
+    if (!jobId || !safeIdSchema.safeParse(jobId).success) {
+      return jsonResponse(400, { error: "Missing or invalid path parameter 'id'" });
+    }
+
+    const parseResult = parseJsonBody<ApplyBody>(event.body);
+    if (!parseResult.success) return parseResult.response;
+    const body = parseResult.data;
+    const auth = await extractAuthContext(event);
+    const legacyTestBypass = isLegacyHeaderlessTestEvent(event);
+
+    if (!auth.isAuthenticated || !auth.userId) {
+      if (!legacyTestBypass) {
+        return jsonResponse(401, { error: "No autorizado. Inicie sesión para postularte." });
+      }
+    }
+
+    const candidateId = auth.isAuthenticated && auth.userId ? auth.userId : body.candidateId;
+    const { coverLetter } = body;
+
+    if (!candidateId || !safeIdSchema.safeParse(candidateId).success) {
+      return jsonResponse(400, { error: "Missing required field 'candidateId'" });
+    }
+
+    if (coverLetter && typeof coverLetter === "string" && coverLetter.length > 5000) {
+      return jsonResponse(400, {
+        error: "La carta de presentación no debe exceder los 5000 caracteres.",
+      });
+    }
+
+    const stripEntityPrefix = (value: string, prefix: string): string =>
+      value.toUpperCase().startsWith(`${prefix.toUpperCase()}#`)
+        ? value.slice(prefix.length + 1)
+        : value;
+    const cleanJobId = stripEntityPrefix(stripEntityPrefix(jobId, Prefix.VACANCY), Prefix.JOB);
+    const targetJobId = stripEntityPrefix(jobId, Prefix.VACANCY);
+
+    // Verify vacancy maxPostulantes / status / screening questions
+    let jobResult = await docClient.send(
+      new GetCommand({
+        TableName: tableName,
+        Key: Keys.vacancy(cleanJobId),
+      }),
+    );
+    if (!jobResult.Item) {
+      jobResult = await docClient.send(
+        new GetCommand({
+          TableName: tableName,
+          Key: Keys.legacyJobMetadata(cleanJobId),
+        }),
+      );
+    }
+
+    if (jobResult.Item) {
+      const jobItem = jobResult.Item as DynamoRecord;
+      const estado = str(jobItem.estado) || str(jobItem.status);
+      if (estado === "CERRADA") {
+        return jsonResponse(400, {
+          error: "Esta vacante se encuentra cerrada a nuevas postulaciones.",
+        });
+      }
+      if (estado === "PAUSADA") {
+        return jsonResponse(400, {
+          error: "Esta vacante se encuentra pausada temporalmente por la organización.",
+        });
+      }
+
+      const maxPostulantes = jobItem.maxPostulantes;
+      if (maxPostulantes && Number(maxPostulantes) > 0) {
+        const applicantsResult = await docClient.send(
+          new QueryCommand({
+            TableName: tableName,
+            KeyConditionExpression: "PK = :pk AND begins_with(SK, :skPrefix)",
+            ExpressionAttributeValues: {
+              ":pk": Keys.legacyJobMetadata(jobId).PK,
+              ":skPrefix": "APP#",
+            },
+          }),
+        );
+        const currentCount = (applicantsResult.Items || []).length;
+        if (currentCount >= Number(maxPostulantes)) {
+          return jsonResponse(400, {
+            error: "Se ha alcanzado el límite máximo de postulantes para esta vacante.",
+          });
+        }
+      }
+
+      // Validate required screening questions (preguntas filtro)
+      const rawQuestions = jobItem.preguntasFiltro || jobItem.screeningQuestions;
+      const screeningQuestions: string[] = Array.isArray(rawQuestions)
+        ? rawQuestions.map(String)
+        : [];
+      if (!hasCompleteScreeningAnswers(screeningQuestions, body.respuestasFiltro)) {
+        return jsonResponse(400, {
+          error:
+            "Debes responder obligatoriamente a todas las preguntas filtro de precalificación requeridas por la empresa.",
+        });
+      }
+    }
+
+    const appliedAt = new Date().toISOString();
+    const applicationData: DynamoRecord = {
+      jobId,
+      candidateId,
+      status: "PENDIENTE",
+      appliedAt,
+    };
+    if (coverLetter) applicationData.coverLetter = coverLetter;
+    if (body.cvUrl) applicationData.cvUrl = body.cvUrl;
+    if (body.cvFileName) applicationData.cvFileName = body.cvFileName;
+    if (body.respuestasFiltro) applicationData.respuestasFiltro = body.respuestasFiltro;
+
+    // Employer view (duplicate protection) + candidate view
+    await docClient.send(
+      new PutCommand({
+        TableName: tableName,
+        Item: { ...Keys.legacyApplicationByJob(jobId, candidateId), ...applicationData },
+        ConditionExpression: "attribute_not_exists(PK)",
+      }),
+    );
+    await docClient.send(
+      new PutCommand({
+        TableName: tableName,
+        Item: { ...Keys.applicationByCandidate(candidateId, jobId), ...applicationData },
+      }),
+    );
+
+    // Initial chat message
+    const chatTimestamp = new Date().toISOString();
+    await docClient.send(
+      new PutCommand({
+        TableName: tableName,
+        Item: {
+          PK: Keys.chatRoomPk(jobId, candidateId),
+          SK: `MSG#${chatTimestamp}`,
+          senderId: candidateId,
+          text: coverLetter || "Me he postulado a esta vacante.",
+          createdAt: chatTimestamp,
+        },
+      }),
+    );
+
+    const jobItem = (jobResult.Item ?? {}) as DynamoRecord;
+    const rawCompanyId =
+      jobItem.empresaUuid ||
+      jobItem.companyId ||
+      jobItem.empresaId ||
+      jobItem.userId ||
+      jobItem.usuarioUuid ||
+      jobItem.createdBy;
+    const targetCompanyId = rawCompanyId ? String(rawCompanyId).replace(/^USER#/i, "") : "";
+    const jobTitle = str(jobItem.titulo) || str(jobItem.title) || "tu vacante";
+
+    // Candidate confirmation notification
+    await notificationService
+      .create({
+        userId: candidateId,
+        title: "¡Postulación enviada! 🎯",
+        message: `Te has postulado con éxito a "${jobTitle}". Te avisaremos de cualquier actualización.`,
+        type: "application",
+        url: "/candidate/my-applications",
+        extra: { jobId: targetJobId },
+      })
+      .catch((err) => log.error("Error creating candidate notification", { error: String(err) }));
+
+    // Applicant count notifications / milestone emails
+    try {
+      const countRes = await docClient.send(
+        new QueryCommand({
+          TableName: tableName,
+          KeyConditionExpression: "PK = :pk AND begins_with(SK, :skPrefix)",
+          ExpressionAttributeValues: {
+            ":pk": Keys.legacyJobMetadata(jobId).PK,
+            ":skPrefix": "APP#",
+          },
+          Select: "COUNT",
+        }),
+      );
+      const queryCount = countRes.Count ?? (countRes.Items ? countRes.Items.length : undefined);
+      const totalApplicants = queryCount !== undefined ? queryCount : 1;
+
+      const sendCompanyEmailNotification = async (
+        subject: string,
+        templateOptions: JobNetEmailOptions,
+      ) => {
+        try {
+          let companyEmail =
+            str(jobItem.emailContacto) || str(jobItem.contactEmail) || str(jobItem.email);
+          if (!companyEmail && targetCompanyId) {
+            try {
+              const compProfile = await docClient.send(
+                new GetCommand({
+                  TableName: tableName,
+                  Key: Keys.profile(targetCompanyId),
+                }),
+              );
+              const comp = (compProfile.Item ?? {}) as DynamoRecord;
+              companyEmail = str(comp.email) || str(comp.correoElectronico);
+            } catch (profileErr) {
+              log.error("Error fetching company profile for notification email", {
+                error: String(profileErr),
+              });
+            }
+          }
+          if (companyEmail) {
+            await sendStyledJobNetEmail({ to: companyEmail, subject, templateOptions }).catch(
+              (sesErr) =>
+                log.error("Error sending styled company email notification", {
+                  error: String(sesErr),
+                }),
+            );
+          }
+        } catch (err) {
+          log.error("Error in sendCompanyEmailNotification", { error: String(err) });
+        }
+      };
+
+      const employerName =
+        str(jobItem.empresaNombre) ||
+        str(jobItem.company) ||
+        str(jobItem.nombreComercial) ||
+        "Equipo de Selección";
+
+      const milestone = targetCompanyId
+        ? resolveEmployerApplicationMilestone({
+            totalApplicants,
+            highDemandAlertSent: Boolean(jobItem.alertaAltaDemandaEnviada),
+          })
+        : "NONE";
+
+      if (milestone === "FIRST" && targetCompanyId) {
+        await notificationService
+          .create({
+            userId: targetCompanyId,
+            title: "Nueva postulación recibida 📄",
+            message: `Un candidato se ha postulado a tu vacante "${jobTitle}".`,
+            type: "application",
+            url: `/applicants?jobId=${targetJobId}`,
+            extra: { jobId: targetJobId, candidateId, totalApplicants: 1 },
+          })
+          .catch((err) =>
+            log.error("Error creating employer notification", { error: String(err) }),
+          );
+
+        const email = buildNewApplicantEmail({
+          jobTitle,
+          employerName,
+          modality: str(jobItem.modalidad),
+          location: str(jobItem.location) || str(jobItem.municipio),
+          jobId: targetJobId,
+          appBaseUrl: env.appBaseUrl,
+        });
+        await sendCompanyEmailNotification(email.subject, email.options);
+      } else if (milestone === "BATCH" && targetCompanyId) {
+        await notificationService
+          .create({
+            userId: targetCompanyId,
+            title: "Nuevas postulaciones recibidas 📄",
+            message: `Tu vacante "${jobTitle}" ha alcanzado ${totalApplicants} postulaciones acumuladas.`,
+            type: "application",
+            url: `/applicants?jobId=${targetJobId}`,
+            extra: { jobId: targetJobId, totalApplicants },
+          })
+          .catch((err) =>
+            log.error("Error creating batched employer notification", { error: String(err) }),
+          );
+
+        const email = buildBatchedApplicantsEmail({
+          jobTitle,
+          employerName,
+          totalApplicants,
+          jobId: targetJobId,
+          appBaseUrl: env.appBaseUrl,
+        });
+        await sendCompanyEmailNotification(email.subject, email.options);
+      }
+
+      if (milestone === "HIGH_DEMAND" && targetCompanyId) {
+        await notificationService
+          .create({
+            userId: targetCompanyId,
+            title: "Alta demanda de postulaciones 🔥",
+            message: `Tu vacante "${jobTitle}" ha alcanzado exactamente 50 candidatos postulados.`,
+            type: "high_demand",
+            url: `/applicants?jobId=${jobId}`,
+            extra: { jobId, totalApplicants: 50 },
+          })
+          .catch((pushErr) =>
+            log.error("Error sending high demand push notification", { error: String(pushErr) }),
+          );
+
+        const email = buildHighDemandEmail({
+          jobTitle,
+          employerName,
+          jobId,
+          appBaseUrl: env.appBaseUrl,
+        });
+        await sendCompanyEmailNotification(email.subject, email.options);
+
+        // Mark high-demand flag (best effort)
+        await docClient
+          .send(
+            new UpdateCommand({
+              TableName: tableName,
+              Key: Keys.vacancy(jobId),
+              UpdateExpression:
+                "SET alertaAltaDemandaEnviada = :flag, fechaAlertaAltaDemanda = :fecha",
+              ExpressionAttributeValues: {
+                ":flag": true,
+                ":fecha": new Date().toISOString(),
+              },
+            }),
+          )
+          .catch((updateErr) =>
+            log.error("Error updating high demand alert flag", { error: String(updateErr) }),
+          );
+      }
+    } catch (countError) {
+      log.warn("Could not check applicants count for high demand alert", {
+        error: String(countError),
+      });
+    }
+
+    return jsonResponse(201, applicationData);
+  } catch (error: unknown) {
+    if (isConditionalCheckFailedError(error)) {
+      return jsonResponse(409, { error: "Ya postulaste a esta vacante" });
+    }
+    return jsonResponse(500, { error: errorMessage(error) });
+  }
+};

@@ -1,6 +1,7 @@
 import { Router } from "express";
-import { adaptHandler } from "../middlewares/adapter";
-import { getMyApplications, updateApplicationStatus } from "../handlers/applications";
+import { adaptHandler } from "../infrastructure/express/lambda-adapter";
+import { getMyApplications } from "../modules/applications/presentation/application-query.controller";
+import { updateApplicationStatus } from "../modules/applications/presentation/application-command.controller";
 
 const router = Router();
 

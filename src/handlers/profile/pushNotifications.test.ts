@@ -151,12 +151,30 @@ describe("push notifications", () => {
   });
 
   describe("getVapidPublicKey handler", () => {
-    it("returns the public key with status 200", async () => {
-      const res: any = await getVapidPublicKey({} as any, {} as any, () => {});
-      expect(res.statusCode).toBe(200);
-      const data = JSON.parse(res.body);
-      expect(data.publicKey).toBeDefined();
-      expect(typeof data.publicKey).toBe("string");
+    it("returns the env public key with status 200 when configured", async () => {
+      const previous = process.env.VAPID_PUBLIC_KEY;
+      process.env.VAPID_PUBLIC_KEY = "test-vapid-public-key";
+      try {
+        const res: any = await getVapidPublicKey({} as any, {} as any, () => {});
+        expect(res.statusCode).toBe(200);
+        const data = JSON.parse(res.body);
+        expect(data.publicKey).toBe("test-vapid-public-key");
+      } finally {
+        if (previous === undefined) delete process.env.VAPID_PUBLIC_KEY;
+        else process.env.VAPID_PUBLIC_KEY = previous;
+      }
+    });
+
+    it("returns 503 when VAPID_PUBLIC_KEY is not configured (no hardcoded key)", async () => {
+      const previous = process.env.VAPID_PUBLIC_KEY;
+      delete process.env.VAPID_PUBLIC_KEY;
+      try {
+        const res: any = await getVapidPublicKey({} as any, {} as any, () => {});
+        expect(res.statusCode).toBe(503);
+        expect(JSON.parse(res.body).publicKey).toBeUndefined();
+      } finally {
+        if (previous !== undefined) process.env.VAPID_PUBLIC_KEY = previous;
+      }
     });
   });
 

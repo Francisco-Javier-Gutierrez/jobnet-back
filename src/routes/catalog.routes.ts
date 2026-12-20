@@ -1,11 +1,11 @@
 import { Router } from "express";
-import { adaptHandler } from "../middlewares/adapter";
+import { adaptHandler } from "../infrastructure/express/lambda-adapter";
 import {
   getCatalog,
   createCatalogItem,
   updateCatalogItem,
   deleteCatalogItem,
-} from "../handlers/catalog";
+} from "../modules/catalog/presentation/catalog.controller";
 
 const router = Router();
 

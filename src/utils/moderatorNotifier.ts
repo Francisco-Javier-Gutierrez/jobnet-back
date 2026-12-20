@@ -1,5 +1,6 @@
-import { QueryCommand, PutCommand, ScanCommand } from "@aws-sdk/lib-dynamodb";
+import { QueryCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 import { docClient, tableName } from "../handlers/moderator/common";
+import { newId } from "../shared/ids";
 import { sendPushToUser } from "./webPushService";
 
 export interface ModeratorNotificationPayload {
@@ -51,30 +52,6 @@ export async function notifyAllModerators(
       }
     }
 
-    // Fallback: If GSI1 yields empty (e.g. in local/test mocks), scan for moderator profiles
-    if (moderatorItems.length === 0) {
-      try {
-        const scanRes = await docClient.send(
-          new ScanCommand({
-            TableName: tableName,
-            FilterExpression:
-              "SK = :sk AND (tipoUsuario = :m1 OR tipoUsuario = :m2 OR tipoUsuario = :a1)",
-            ExpressionAttributeValues: {
-              ":sk": "PROFILE",
-              ":m1": "MODERATOR",
-              ":m2": "MODERADOR",
-              ":a1": "ADMIN",
-            },
-          }),
-        );
-        if (scanRes.Items) {
-          moderatorItems.push(...scanRes.Items);
-        }
-      } catch (err) {
-        console.warn("Moderator fallback scan warning:", err);
-      }
-    }
-
     // Deduplicate by user ID
     const uniqueModeratorMap = new Map<string, any>();
     for (const item of moderatorItems) {
@@ -85,8 +62,8 @@ export async function notifyAllModerators(
     }
 
     // 2. Dispatch In-app notification & Web Push to each moderator
-    for (const [modId, item] of uniqueModeratorMap.entries()) {
-      const notifId = Math.random().toString(36).substring(2, 15);
+    for (const modId of uniqueModeratorMap.keys()) {
+      const notifId = newId();
       const notifItem = {
         PK: `USER#${modId}`,
         SK: `NOTIFICATION#${timestamp}#${notifId}`,

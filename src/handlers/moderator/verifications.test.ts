@@ -40,6 +40,9 @@ vi.mock("@aws-sdk/lib-dynamodb", () => ({
   PutCommand: class {
     constructor(public params: any) {}
   },
+  QueryCommand: class {
+    constructor(public params: any) {}
+  },
 }));
 
 import { getVerificationRequests, resolveVerification } from "./verifications";

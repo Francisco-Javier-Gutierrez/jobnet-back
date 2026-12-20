@@ -82,6 +82,13 @@ resource "aws_iam_policy" "lambda_custom" {
       {
         Effect = "Allow"
         Action = [
+          "s3:ListBucket"
+        ]
+        Resource = var.s3_upload_bucket_arn
+      },
+      {
+        Effect = "Allow"
+        Action = [
           "ses:SendEmail",
           "ses:SendRawEmail"
         ]
@@ -99,6 +106,7 @@ resource "aws_iam_policy" "lambda_custom" {
         Action = [
           "cognito-idp:AdminGetUser",
           "cognito-idp:AdminUpdateUserAttributes",
+          "cognito-idp:AdminDeleteUser",
           "cognito-idp:ListUsers"
         ]
         Resource = var.cognito_user_pool_arn
@@ -128,13 +136,17 @@ resource "aws_lambda_function" "api" {
 
   environment {
     variables = {
-      NODE_ENV             = "production"
-      DYNAMODB_TABLE       = var.dynamodb_table_name
-      S3_UPLOAD_BUCKET     = var.s3_upload_bucket_name
-      COGNITO_USER_POOL_ID = var.cognito_user_pool_id
-      COGNITO_CLIENT_ID    = var.cognito_user_pool_client_id
-      VAPID_PUBLIC_KEY     = var.vapid_public_key
-      VAPID_PRIVATE_KEY    = var.vapid_private_key
+      NODE_ENV               = "production"
+      STAGE                  = var.environment
+      DYNAMODB_TABLE         = var.dynamodb_table_name
+      S3_UPLOAD_BUCKET       = var.s3_upload_bucket_name
+      APP_BASE_URL           = var.app_base_url
+      SES_FROM_EMAIL         = var.ses_from_email
+      CORS_ORIGINS           = join(",", var.cors_origins)
+      COGNITO_USER_POOL_ID   = var.cognito_user_pool_id
+      COGNITO_CLIENT_ID      = var.cognito_user_pool_client_id
+      VAPID_PUBLIC_KEY       = var.vapid_public_key
+      VAPID_PRIVATE_KEY      = var.vapid_private_key
       VAPID_SUBJECT          = var.vapid_subject
       GEMINI_API_KEY         = var.gemini_api_key
       GEMINI_API_URL         = var.gemini_api_url
@@ -167,8 +179,12 @@ resource "aws_lambda_function" "ws" {
   environment {
     variables = {
       NODE_ENV             = "production"
+      STAGE                = var.environment
       DYNAMODB_TABLE       = var.dynamodb_table_name
       S3_UPLOAD_BUCKET     = var.s3_upload_bucket_name
+      APP_BASE_URL         = var.app_base_url
+      SES_FROM_EMAIL       = var.ses_from_email
+      CORS_ORIGINS         = join(",", var.cors_origins)
       COGNITO_USER_POOL_ID = var.cognito_user_pool_id
       COGNITO_CLIENT_ID    = var.cognito_user_pool_client_id
       VAPID_PUBLIC_KEY     = var.vapid_public_key
@@ -196,7 +212,12 @@ resource "aws_lambda_function" "ws_authorizer" {
   environment {
     variables = {
       NODE_ENV             = "production"
+      STAGE                = var.environment
       DYNAMODB_TABLE       = var.dynamodb_table_name
+      S3_UPLOAD_BUCKET     = var.s3_upload_bucket_name
+      APP_BASE_URL         = var.app_base_url
+      SES_FROM_EMAIL       = var.ses_from_email
+      CORS_ORIGINS         = join(",", var.cors_origins)
       COGNITO_USER_POOL_ID = var.cognito_user_pool_id
       COGNITO_CLIENT_ID    = var.cognito_user_pool_client_id
     }
@@ -220,8 +241,40 @@ resource "aws_lambda_function" "post_confirmation" {
   environment {
     variables = {
       NODE_ENV             = "production"
+      STAGE                = var.environment
       DYNAMODB_TABLE       = var.dynamodb_table_name
+      S3_UPLOAD_BUCKET     = var.s3_upload_bucket_name
+      APP_BASE_URL         = var.app_base_url
+      SES_FROM_EMAIL       = var.ses_from_email
+      CORS_ORIGINS         = join(",", var.cors_origins)
       COGNITO_USER_POOL_ID = var.cognito_user_pool_id
+    }
+  }
+}
+
+# ==========================================
+# 4B. COGNITO CUSTOM MESSAGE LAMBDA (HTML EMAILS)
+# ==========================================
+resource "aws_lambda_function" "custom_message" {
+  function_name    = "jobnet-custom-message-${var.environment}"
+  filename         = "${var.dist_zips_path}/customMessage.zip"
+  source_code_hash = filebase64sha256("${var.dist_zips_path}/customMessage.zip")
+  role             = aws_iam_role.lambda_exec.arn
+  handler          = "index.handler"
+  runtime          = "nodejs20.x"
+  architectures    = ["arm64"]
+  timeout          = 15
+  memory_size      = 256
+
+  environment {
+    variables = {
+      NODE_ENV         = "production"
+      STAGE            = var.environment
+      DYNAMODB_TABLE   = var.dynamodb_table_name
+      S3_UPLOAD_BUCKET = var.s3_upload_bucket_name
+      APP_BASE_URL     = var.app_base_url
+      SES_FROM_EMAIL   = var.ses_from_email
+      CORS_ORIGINS     = join(",", var.cors_origins)
     }
   }
 }
@@ -242,8 +295,40 @@ resource "aws_lambda_function" "suspension_expiry" {
 
   environment {
     variables = {
-      NODE_ENV       = "production"
-      DYNAMODB_TABLE = var.dynamodb_table_name
+      NODE_ENV         = "production"
+      STAGE            = var.environment
+      DYNAMODB_TABLE   = var.dynamodb_table_name
+      S3_UPLOAD_BUCKET = var.s3_upload_bucket_name
+      APP_BASE_URL     = var.app_base_url
+      SES_FROM_EMAIL   = var.ses_from_email
+      CORS_ORIGINS     = join(",", var.cors_origins)
+    }
+  }
+}
+
+# ==========================================
+# 6. DEDICATED TERMS SYNC JOB LAMBDA
+# ==========================================
+resource "aws_lambda_function" "terms_sync" {
+  function_name    = "jobnet-terms-sync-${var.environment}"
+  filename         = "${var.dist_zips_path}/termsSync.zip"
+  source_code_hash = filebase64sha256("${var.dist_zips_path}/termsSync.zip")
+  role             = aws_iam_role.lambda_exec.arn
+  handler          = "index.handler"
+  runtime          = "nodejs20.x"
+  architectures    = ["arm64"]
+  timeout          = 60
+  memory_size      = 512
+
+  environment {
+    variables = {
+      NODE_ENV         = "production"
+      STAGE            = var.environment
+      DYNAMODB_TABLE   = var.dynamodb_table_name
+      S3_UPLOAD_BUCKET = var.s3_upload_bucket_name
+      APP_BASE_URL     = var.app_base_url
+      SES_FROM_EMAIL   = var.ses_from_email
+      CORS_ORIGINS     = join(",", var.cors_origins)
     }
   }
 }
@@ -273,6 +358,15 @@ resource "aws_lambda_permission" "cognito_post_confirmation" {
   source_arn    = var.cognito_user_pool_arn
 }
 
+# Permission for Cognito to invoke custom_message Lambda
+resource "aws_lambda_permission" "cognito_custom_message" {
+  statement_id  = "AllowCustomMessageFromCognitoUserPool"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.custom_message.function_name
+  principal     = "cognito-idp.amazonaws.com"
+  source_arn    = var.cognito_user_pool_arn
+}
+
 # ==========================================
 # HTTP API GATEWAY V2
 # ==========================================
@@ -281,12 +375,10 @@ resource "aws_apigatewayv2_api" "http_api" {
   protocol_type = "HTTP"
 
   cors_configuration {
-    allow_origins = [
-      "https://jobnet.franciscojgh.com",
-      "https://dsty3j5u0b31g.cloudfront.net",
+    allow_origins = concat(var.cors_origins, [
       "http://localhost:3000",
       "http://127.0.0.1:3000"
-    ]
+    ])
     allow_methods = ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"]
     allow_headers = [
       "Content-Type",

@@ -1,205 +1,99 @@
-import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import {
-  DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
   UpdateCommand,
-  DeleteCommand,
   QueryCommand,
   ScanCommand,
 } from "@aws-sdk/lib-dynamodb";
-import { SESClient, SendEmailCommand } from "@aws-sdk/client-ses";
-import {
-  ApiGatewayManagementApiClient,
-  PostToConnectionCommand,
-} from "@aws-sdk/client-apigatewaymanagementapi";
+import { getEnv } from "../../config/env";
+import { getDocumentClient } from "../../infrastructure/aws/dynamo.client";
+import { getSesClient } from "../../infrastructure/aws/ses.client";
+import { buildCorsHeaders } from "../../shared/http/cors";
+import { Keys, pk, Prefix } from "../../shared/db/keys";
+import { logger } from "../../shared/logging";
 import { sendPushToUser } from "../../utils/webPushService";
 import { isPublicEmailDomain } from "../../utils/domainVerifier";
 import { sendStyledJobNetEmail } from "../../utils/emailTemplate";
+import {
+  resolveWsEndpoint,
+  WebSocketBroadcaster,
+} from "../../modules/messaging/application/ws-broadcaster";
 
-export const isOffline = process.env.IS_OFFLINE === "true";
+const env = getEnv();
 
-export const dbClient = isOffline
-  ? new DynamoDBClient({
-      endpoint: "http://localhost:8000",
-      region: "localhost",
-      credentials: {
-        accessKeyId: "local",
-        secretAccessKey: "local",
-      },
-    })
-  : new DynamoDBClient({});
+export const isOffline = env.isOffline;
 
-export const docClient = DynamoDBDocumentClient.from(dbClient);
+export const docClient = getDocumentClient();
 
-export const sesClient = isOffline
-  ? new SESClient({
-      endpoint: "http://localhost:4565",
-      region: "localhost",
-      credentials: {
-        accessKeyId: "local",
-        secretAccessKey: "local",
-      },
-    })
-  : new SESClient({});
+export const sesClient = getSesClient();
 
-export const tableName = process.env.DYNAMODB_TABLE || "jobnet-jobs-prod";
+export const tableName = env.dynamodbTable;
 
-export const headers = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Credentials": true,
-  "Content-Type": "application/json",
-};
+export const headers = buildCorsHeaders();
 
-export const getEndpoint = (event: any) => {
-  if (isOffline) {
-    return "http://localhost:3002";
-  }
-  const wsApiId = process.env.WS_API_ID || "v9b53l2zr2";
-  let stage = event?.requestContext?.stage || "prod";
-  if (stage === "production" || !stage) {
-    stage = "prod";
-  }
-  const domainName = event?.requestContext?.domainName;
-  if (domainName && domainName.includes(wsApiId)) {
-    return `https://${domainName}/${stage}`;
-  }
-  return `https://${wsApiId}.execute-api.us-east-1.amazonaws.com/${stage}`;
-};
+const log = logger.child({ module: "moderator.common" });
+const wsBroadcaster = new WebSocketBroadcaster({ client: docClient, tableName });
+
+export const getEndpoint = (event: unknown) => resolveWsEndpoint(event as never);
 
 export const broadcastSupportEvent = async (
   targetKeys: string[],
-  payload: any,
-  event?: any,
+  payload: unknown,
+  event?: unknown,
   excludeUserId?: string,
 ) => {
   try {
-    const apigwClient = new ApiGatewayManagementApiClient({
-      endpoint: getEndpoint(event),
+    await wsBroadcaster.postToConnections(
+      targetKeys,
+      payload,
+      { excludeUserId, cleanupConnectionMetadata: false },
+      event as never,
+    );
+  } catch (err: unknown) {
+    log.warn("broadcastSupportEvent failed", {
+      error: err instanceof Error ? err.message : String(err),
     });
-
-    const payloadBuffer = Buffer.from(JSON.stringify(payload));
-
-    for (const pkKey of targetKeys) {
-      try {
-        const connRes = await docClient.send(
-          new QueryCommand({
-            TableName: tableName,
-            KeyConditionExpression: "PK = :pk AND begins_with(SK, :skPrefix)",
-            ExpressionAttributeValues: {
-              ":pk": pkKey,
-              ":skPrefix": "WS_CONNECTION#",
-            },
-          }),
-        );
-
-        for (const cItem of connRes.Items || []) {
-          const cid = cItem.SK.replace("WS_CONNECTION#", "");
-          const connUserId =
-            cItem.userId || (pkKey.startsWith("USER#") ? pkKey.replace("USER#", "") : undefined);
-          if (excludeUserId && connUserId && connUserId === excludeUserId) {
-            continue;
-          }
-          try {
-            await apigwClient.send(
-              new PostToConnectionCommand({
-                ConnectionId: cid,
-                Data: payloadBuffer,
-              }),
-            );
-          } catch (err: any) {
-            if (err.statusCode === 410 || err.name === "GoneException") {
-              await docClient.send(
-                new DeleteCommand({
-                  TableName: tableName,
-                  Key: { PK: pkKey, SK: `WS_CONNECTION#${cid}` },
-                }),
-              );
-            }
-          }
-        }
-      } catch (queryErr) {
-        console.warn(`Error broadcasting WS event to ${pkKey}:`, queryErr);
-      }
-    }
-  } catch (err) {
-    console.warn("broadcastSupportEvent failed:", err);
   }
 };
 
-export const broadcastAppealResolved = async (companyId: string, status: string, event: any) => {
-  const targetKeys: string[] = [`USER#${companyId}`, "ROLE#MODERATOR", "ROLE#ADMIN"];
+export const broadcastAppealResolved = async (
+  companyId: string,
+  status: string,
+  event: unknown,
+) => {
+  const targetKeys: string[] = [
+    Keys.user(companyId).PK,
+    Keys.moderatorGroupPk(),
+    pk(Prefix.ROLE, "ADMIN"),
+  ];
 
   try {
     const companyProfile = await docClient.send(
       new GetCommand({
         TableName: tableName,
-        Key: { PK: `USER#${companyId}`, SK: "PROFILE" },
+        Key: Keys.profile(companyId),
       }),
     );
-    const ownerSub = companyProfile.Item?.sub || companyProfile.Item?.cognitoSub;
-    if (ownerSub && ownerSub !== companyId && !targetKeys.includes(`USER#${ownerSub}`)) {
-      targetKeys.push(`USER#${ownerSub}`);
+    const profile = (companyProfile.Item ?? {}) as Record<string, unknown>;
+    const ownerSub = profile.sub || profile.cognitoSub;
+    if (
+      typeof ownerSub === "string" &&
+      ownerSub &&
+      ownerSub !== companyId &&
+      !targetKeys.includes(Keys.user(ownerSub).PK)
+    ) {
+      targetKeys.push(Keys.user(ownerSub).PK);
     }
   } catch {
     // Non-critical
   }
 
-  const apigwClient = new ApiGatewayManagementApiClient({
-    endpoint: getEndpoint(event),
-  });
-
-  const payload = JSON.stringify({
-    type: "APPEAL_RESOLVED",
-    appealCompanyId: companyId,
-    status,
-  });
-
-  const syncPayload = JSON.stringify({
-    type: "INCIDENTS_UPDATED",
-    companyId,
-    status,
-    timestamp: new Date().toISOString(),
-  });
-
-  for (const pkKey of targetKeys) {
-    const connRes = await docClient.send(
-      new QueryCommand({
-        TableName: tableName,
-        KeyConditionExpression: "PK = :pk AND begins_with(SK, :skPrefix)",
-        ExpressionAttributeValues: {
-          ":pk": pkKey,
-          ":skPrefix": "WS_CONNECTION#",
-        },
-      }),
-    );
-    for (const cItem of connRes.Items || []) {
-      const cid = cItem.SK.replace("WS_CONNECTION#", "");
-      try {
-        await apigwClient.send(
-          new PostToConnectionCommand({
-            ConnectionId: cid,
-            Data: Buffer.from(payload),
-          }),
-        );
-        await apigwClient.send(
-          new PostToConnectionCommand({
-            ConnectionId: cid,
-            Data: Buffer.from(syncPayload),
-          }),
-        );
-      } catch (err: any) {
-        if (err.statusCode === 410 || err.name === "GoneException") {
-          await docClient.send(
-            new DeleteCommand({
-              TableName: tableName,
-              Key: { PK: pkKey, SK: `WS_CONNECTION#${cid}` },
-            }),
-          );
-        }
-      }
-    }
-  }
+  await wsBroadcaster.postToConnections(
+    targetKeys,
+    { type: "APPEAL_RESOLVED", appealCompanyId: companyId, status },
+    { cleanupConnectionMetadata: false },
+    event as never,
+  );
 };
 
 export const getOrgAppealMessageCount = async (companyId: string): Promise<number> => {
@@ -243,6 +137,8 @@ export async function saveAuditLog(params: AuditLogParams) {
   const auditItem = {
     PK: `AUDIT#${auditId}`,
     SK: "METADATA",
+    GSI1PK: "AUDIT_LOGS",
+    GSI1SK: timestamp,
     auditId,
     targetId: params.targetId,
     targetType: params.targetType,
@@ -278,6 +174,8 @@ export async function blockCorporateDomain(domain: string, reason: string, compa
       Item: {
         PK: `BLOCKED_DOMAIN#${cleanDomain}`,
         SK: "METADATA",
+        GSI1PK: "BLOCKED_DOMAINS",
+        GSI1SK: cleanDomain,
         domain: cleanDomain,
         blockedAt: timestamp,
         reason: reason || "Suspensión por prácticas fraudulentas o suplantación (RF-74)",
@@ -504,6 +402,7 @@ export async function executeOrgSuspensionInitiation(
         actionRequired: true,
         actionType: "APPEAL_SUSPENSION",
         companyId,
+        url: "/notifications",
       },
     }),
   );

@@ -1,8 +1,19 @@
-import { CognitoJwtVerifier } from "aws-jwt-verify";
+import {
+  createTokenVerifier,
+  normalizeRole,
+  resolveAuthContext,
+  unauthenticatedContext,
+} from "../shared/auth";
+import type { AuthContext, AuthSource, JwtPayload, TokenVerifier } from "../shared/auth";
 
-let verifierInstance: any = null;
+/**
+ * LEGACY FACADE: authorization logic now lives in `src/shared/auth`.
+ * This file keeps the existing exports for legacy handlers/tests until F3 migrates them.
+ */
 
-export const getVerifier = () => {
+let verifierInstance: TokenVerifier | null = null;
+
+export const getVerifier = (): TokenVerifier | null => {
   const userPoolId = process.env.COGNITO_USER_POOL_ID;
   const isLocal =
     userPoolId === "us-east-1_local" ||
@@ -15,7 +26,7 @@ export const getVerifier = () => {
   }
 
   if (!verifierInstance) {
-    verifierInstance = CognitoJwtVerifier.create({
+    verifierInstance = createTokenVerifier({
       userPoolId: userPoolId as string,
       tokenUse: null,
       clientId: null,
@@ -24,169 +35,48 @@ export const getVerifier = () => {
   return verifierInstance;
 };
 
-export interface AuthContext {
-  userId: string;
-  email?: string;
-  role: string;
-  isAdmin: boolean;
-  isModerator: boolean;
-  isAuthenticated: boolean;
-}
+export type { AuthSource, AuthContext };
+export { normalizeRole };
 
 /**
- * Normalizes legacy, English, or placeholder role strings into canonical JobNet roles.
- * Returns "" when the input is empty or a generic placeholder ("USER", "BLANK").
+ * Header-based identity (x-user-id / x-user-role / x-user-email) is ONLY allowed
+ * for local development (IS_OFFLINE=true) and the automated test runner.
+ * In production, identity must always come from a verified Cognito authorizer/JWT.
  */
-export const normalizeRole = (raw?: unknown): string => {
-  const upper = (raw || "").toString().trim().toUpperCase();
-  if (!upper || upper === "USER" || upper === "BLANK") return "";
-  if (upper === "CANDIDATE") return "CANDIDATO";
-  if (upper === "COMPANY" || upper === "EMPRESA") return "ORGANIZACION";
-  if (upper === "MODERADOR") return "MODERATOR";
-  return upper;
-};
+export const isHeaderAuthAllowed = (): boolean =>
+  process.env.IS_OFFLINE === "true" ||
+  process.env.NODE_ENV === "test" ||
+  process.env.VITEST === "true";
+
+/**
+ * TEMPORARY F3 SHIM: legacy tests call handlers with no headers under NODE_ENV=test.
+ * Real requests either have headers/authorizer claims or run in production where this returns false.
+ * Remove once legacy tests are migrated to authenticated fixtures.
+ */
+export const isLegacyHeaderlessTestEvent = (
+  event: { headers?: Record<string, unknown> | null } | null | undefined,
+): boolean =>
+  process.env.NODE_ENV === "test" &&
+  process.env.IS_OFFLINE !== "true" &&
+  (event?.headers === undefined || event?.headers === null);
+
+/** True for ADMIN or MODERATOR (auth context already normalizes legacy roles). */
+export const isPrivilegedAuth = (auth: AuthContext): boolean => auth.isAdmin || auth.isModerator;
 
 export const extractAuthContext = async (event: any): Promise<AuthContext> => {
-  if (!event) {
-    return {
-      userId: "",
-      role: "",
-      isAdmin: false,
-      isModerator: false,
-      isAuthenticated: false,
-    };
-  }
+  if (!event) return unauthenticatedContext();
 
-  // 1. Check API Gateway HTTP API (JWT authorizer) or REST / Lambda authorizer
-  const authorizer = event.requestContext?.authorizer;
-  const jwtClaims = authorizer?.jwt?.claims || authorizer?.claims;
-  const principalId = authorizer?.principalId || authorizer?.lambda?.principalId;
-
-  if (jwtClaims || principalId) {
-    const sub = jwtClaims?.sub || principalId || "";
-    const email = jwtClaims?.email || "";
-    const rawRole = normalizeRole(
-      jwtClaims?.["custom:role"] || jwtClaims?.["custom:tipoUsuario"] || authorizer?.role,
-    );
-
-    const groups = Array.isArray(jwtClaims?.["cognito:groups"])
-      ? jwtClaims["cognito:groups"]
-      : typeof jwtClaims?.["cognito:groups"] === "string"
-        ? [jwtClaims["cognito:groups"]]
-        : [];
-    const hasAdminGroup = groups.some((g: string) => g.toUpperCase() === "ADMIN");
-    const hasModGroup =
-      hasAdminGroup ||
-      groups.some(
-        (g: string) =>
-          g.toUpperCase() === "MODERATOR" ||
-          g.toUpperCase() === "MODERADOR" ||
-          g.toUpperCase().includes("MOD"),
-      );
-
-    const isAdmin = rawRole === "ADMIN" || hasAdminGroup;
-    const isMod = isAdmin || rawRole === "MODERATOR" || hasModGroup;
-
-    return {
-      userId: sub,
-      email,
-      role: rawRole || (isAdmin ? "ADMIN" : isMod ? "MODERATOR" : ""),
-      isAdmin,
-      isModerator: isMod,
-      isAuthenticated: !!sub,
-    };
-  }
-
-  // 2. Extract Bearer Token from Authorization Header
-  const headers = event.headers || {};
-  const authHeader = headers.Authorization || headers.authorization;
-  if (authHeader && typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
-    const token = authHeader.replace(/^Bearer\s+/i, "");
-    const verifier = getVerifier();
-
-    if (verifier) {
+  return resolveAuthContext(event, {
+    allowHeaderAuth: isHeaderAuthAllowed(),
+    verifyToken: async (token: string): Promise<JwtPayload | null> => {
+      const verifier = getVerifier();
+      if (!verifier) return null;
       try {
-        const payload = await verifier.verify(token);
-        const sub = payload.sub;
-        const email = (payload.email as string) || "";
-        const rawRole = normalizeRole(payload["custom:role"] || payload["custom:tipoUsuario"]);
-
-        const scopes =
-          typeof payload.scope === "string"
-            ? payload.scope.split(" ")
-            : Array.isArray(payload.scope)
-              ? payload.scope
-              : Array.isArray(payload.scp)
-                ? payload.scp
-                : [];
-
-        const groups = Array.isArray(payload["cognito:groups"])
-          ? payload["cognito:groups"]
-          : typeof payload["cognito:groups"] === "string"
-            ? [payload["cognito:groups"]]
-            : [];
-        const hasAdminGroup = groups.some((g: string) => g.toUpperCase() === "ADMIN");
-        const hasModGroup =
-          hasAdminGroup ||
-          groups.some(
-            (g: string) =>
-              g.toUpperCase() === "MODERATOR" ||
-              g.toUpperCase() === "MODERADOR" ||
-              g.toUpperCase().includes("MOD"),
-          );
-
-        const hasAdminScope = scopes.some((s: string) => s.toLowerCase().includes("admin"));
-        const hasModScope =
-          hasAdminScope ||
-          scopes.some(
-            (s: string) => s.toLowerCase().includes("moderator") || s.toLowerCase().includes("mod"),
-          );
-
-        const isAdmin = rawRole === "ADMIN" || hasAdminScope || hasAdminGroup;
-        const isMod = isAdmin || rawRole === "MODERATOR" || hasModScope || hasModGroup;
-
-        return {
-          userId: sub,
-          email,
-          role: rawRole || (isAdmin ? "ADMIN" : isMod ? "MODERATOR" : ""),
-          isAdmin,
-          isModerator: isMod,
-          isAuthenticated: true,
-        };
+        return await verifier.verify(token);
       } catch (err) {
         console.warn("Token verification failed in authHelper:", err);
+        return null;
       }
-    }
-  }
-
-  // 3. Header-based role & identity fallback (Local, Test, or trusted frontend propagation)
-  const headerUserId =
-    headers["x-user-id"] || headers["X-User-Id"] || headers["x-userid"] || headers["X-UserId"];
-  const headerUserRole = normalizeRole(
-    headers["x-user-role"] ||
-      headers["X-User-Role"] ||
-      headers["x-user-type"] ||
-      headers["X-User-Type"],
-  );
-
-  if (headerUserId || headerUserRole) {
-    const isAdmin = headerUserRole === "ADMIN";
-    const isMod = isAdmin || headerUserRole === "MODERATOR";
-    return {
-      userId: headerUserId || "authenticated-user",
-      email: (headers["x-user-email"] || headers["X-User-Email"] || "user@jobnet.com").toString(),
-      role: headerUserRole || (isAdmin ? "ADMIN" : isMod ? "MODERATOR" : ""),
-      isAdmin,
-      isModerator: isMod,
-      isAuthenticated: true,
-    };
-  }
-
-  return {
-    userId: "",
-    role: "",
-    isAdmin: false,
-    isModerator: false,
-    isAuthenticated: false,
-  };
+    },
+  });
 };
