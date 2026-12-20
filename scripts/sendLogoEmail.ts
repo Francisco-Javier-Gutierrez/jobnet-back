@@ -1,7 +1,7 @@
-import { sendStyledJobNetEmail } from "../utils/emailTemplate";
+import { sendStyledJobNetEmail } from "../src/utils/emailTemplate";
 
 async function main() {
-  const targetEmail = "franciscojavierg.h.051130@gmail.com";
+  const targetEmail = process.env.SHOWCASE_TARGET_EMAIL || "demo@jobnet.test";
   console.log(`Enviando correo con Logo PNG Oficial a: ${targetEmail}...`);
 
   const res = await sendStyledJobNetEmail({

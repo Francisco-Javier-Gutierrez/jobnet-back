@@ -1,7 +1,7 @@
-import { sendStyledJobNetEmail, JobNetEmailOptions } from "../utils/emailTemplate";
-import { sesClient } from "../handlers/applications/common";
+import { sendStyledJobNetEmail, JobNetEmailOptions } from "../src/utils/emailTemplate";
+import { sesClient } from "../src/handlers/applications/common";
 
-const targetEmail = "franciscojavierg.h.051130@gmail.com";
+const targetEmail = process.env.SHOWCASE_TARGET_EMAIL || "demo@jobnet.test";
 
 interface ShowcaseCase {
   subject: string;
