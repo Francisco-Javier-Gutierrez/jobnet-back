@@ -76,4 +76,44 @@ describe("authHelper profile role resolution", () => {
     expect(auth.isAdmin).toBe(true);
     expect(mockDynamoSend).not.toHaveBeenCalled();
   });
+
+  it("resolves the linked canonical profile role for Google federated tokens", async () => {
+    mockVerify.mockResolvedValueOnce({
+      sub: "google-user-1",
+      "cognito:username": "google_user_1",
+      "custom:role": "CANDIDATO",
+    });
+    mockDynamoSend.mockResolvedValueOnce({
+      Items: [{ PK: "USER#native-admin-1", tipoUsuario: "ADMIN" }],
+    });
+
+    const auth = await extractAuthContext({
+      headers: { Authorization: "Bearer valid-google-token" },
+    });
+
+    expect(auth.isAuthenticated).toBe(true);
+    expect(auth.userId).toBe("native-admin-1");
+    expect(auth.role).toBe("ADMIN");
+    expect(auth.isAdmin).toBe(true);
+    expect(auth.isModerator).toBe(true);
+    expect(mockDynamoSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to the token role when no linked profile is found for a federated user", async () => {
+    mockVerify.mockResolvedValueOnce({
+      sub: "google-candidate-1",
+      identities: JSON.stringify([{ providerName: "Google" }]),
+      "custom:role": "CANDIDATO",
+    });
+    mockDynamoSend.mockResolvedValueOnce({ Items: [] });
+
+    const auth = await extractAuthContext({
+      headers: { Authorization: "Bearer valid-google-token" },
+    });
+
+    expect(auth.userId).toBe("google-candidate-1");
+    expect(auth.role).toBe("CANDIDATO");
+    expect(auth.isAdmin).toBe(false);
+    expect(mockDynamoSend).toHaveBeenCalledTimes(1);
+  });
 });

@@ -1,4 +1,4 @@
-import { GetCommand } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { getDocumentClient } from "../infrastructure/aws/dynamo.client";
 import {
   createTokenVerifier,
@@ -8,7 +8,7 @@ import {
   unauthenticatedContext,
 } from "../shared/auth";
 import type { AuthContext, AuthSource, JwtPayload, TokenVerifier } from "../shared/auth";
-import { Keys } from "../shared/db/keys";
+import { Keys, Prefix } from "../shared/db/keys";
 
 /**
  * LEGACY FACADE: authorization logic now lives in `src/shared/auth`.
@@ -99,16 +99,111 @@ const resolveProfileRoleFromDb = async (userId: string): Promise<string> => {
   }
 };
 
+type UnknownRecord = Record<string, unknown>;
+
+const isRecord = (value: unknown): value is UnknownRecord =>
+  typeof value === "object" && value !== null;
+
+const isGoogleFederatedClaims = (claims: unknown): boolean => {
+  if (!isRecord(claims)) return false;
+  const username = String(claims["cognito:username"] ?? claims.username ?? "").toLowerCase();
+  if (username.startsWith("google_")) return true;
+  const identities = claims.identities;
+  if (typeof identities === "string") return identities.toLowerCase().includes("google");
+  if (Array.isArray(identities)) {
+    return identities.some((identity) => {
+      if (typeof identity === "string") return identity.toLowerCase().includes("google");
+      if (!isRecord(identity)) return false;
+      return String(identity.providerName ?? "").toLowerCase() === "google";
+    });
+  }
+  return false;
+};
+
+const extractAuthorizerClaims = (event: unknown): UnknownRecord | null => {
+  if (!isRecord(event)) return null;
+  const requestContext = event.requestContext;
+  if (!isRecord(requestContext)) return null;
+  const authorizer = requestContext.authorizer;
+  if (!isRecord(authorizer)) return null;
+  const jwt = authorizer.jwt;
+  if (isRecord(jwt) && isRecord(jwt.claims)) return jwt.claims;
+  if (isRecord(authorizer.claims)) return authorizer.claims;
+  return null;
+};
+
+interface LinkedProfile {
+  userId: string;
+  role: string;
+}
+
+/**
+ * Google federated tokens carry the federated Cognito `sub`, which may differ
+ * from the canonical profile that stores it in `linkedGoogleSub`. Mirror the
+ * frontend account-linking rule so authorization uses the linked profile role.
+ */
+const resolveLinkedProfileFromDb = async (linkedGoogleSub: string): Promise<LinkedProfile | null> => {
+  const tableName = process.env.DYNAMODB_TABLE?.trim();
+  if (!tableName || !linkedGoogleSub) return null;
+  try {
+    let exclusiveStartKey: Record<string, unknown> | undefined;
+    do {
+      const result = await getDocumentClient().send(
+        new QueryCommand({
+          TableName: tableName,
+          IndexName: "GSI1",
+          KeyConditionExpression: "GSI1PK = :profile",
+          FilterExpression: "linkedGoogleSub = :sub",
+          ExpressionAttributeNames: { "#role": "role" },
+          ExpressionAttributeValues: {
+            ":profile": Prefix.PROFILE_INDEX,
+            ":sub": linkedGoogleSub,
+          },
+          ProjectionExpression: "PK, tipoUsuario, #role",
+          ExclusiveStartKey: exclusiveStartKey,
+        }),
+      );
+      const candidates = ((result.Items ?? []) as UnknownRecord[])
+        .map((item) => {
+          const pk = typeof item.PK === "string" ? item.PK : "";
+          return {
+            userId: pk.startsWith("USER#") ? pk.slice("USER#".length) : "",
+            role: normalizeRole(item.tipoUsuario ?? item.role),
+          };
+        })
+        .filter((item) => item.userId && item.role);
+      if (candidates.length > 0) {
+        return (
+          candidates.find((item) => item.role === "ADMIN") ??
+          candidates.find((item) => item.role === "MODERATOR") ??
+          candidates.find((item) => item.role === "ORGANIZACION") ??
+          candidates[0]
+        );
+      }
+      exclusiveStartKey = result.LastEvaluatedKey as Record<string, unknown> | undefined;
+    } while (exclusiveStartKey);
+    return null;
+  } catch (err) {
+    console.warn("Could not resolve linked profile from DynamoDB:", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return null;
+  }
+};
+
 export const extractAuthContext = async (event: any): Promise<AuthContext> => {
   if (!event) return unauthenticatedContext();
 
+  let verifiedPayload: JwtPayload | null = null;
   const auth = await resolveAuthContext(event, {
     allowHeaderAuth: isHeaderAuthAllowed(),
     verifyToken: async (token: string): Promise<JwtPayload | null> => {
       const verifier = getVerifier();
       if (!verifier) return null;
       try {
-        return await verifier.verify(token);
+        const payload = await verifier.verify(token);
+        verifiedPayload = payload;
+        return payload;
       } catch (err) {
         console.warn("Token verification failed in authHelper:", err);
         return null;
@@ -116,21 +211,35 @@ export const extractAuthContext = async (event: any): Promise<AuthContext> => {
     },
   });
 
-  if (
-    auth.isAuthenticated &&
-    auth.userId &&
-    !ACTIVE_ROLES.has(auth.role) &&
-    canResolveProfileRole()
-  ) {
-    const profileRole = await resolveProfileRoleFromDb(auth.userId);
-    if (profileRole) {
-      const flags = resolveRoleFlags(profileRole, []);
-      return {
-        ...auth,
-        role: profileRole,
-        isAdmin: auth.isAdmin || flags.isAdmin,
-        isModerator: auth.isModerator || flags.isModerator,
-      };
+  if (auth.isAuthenticated && auth.userId && canResolveProfileRole()) {
+    const isGoogleFederated =
+      isGoogleFederatedClaims(verifiedPayload) ||
+      isGoogleFederatedClaims(extractAuthorizerClaims(event));
+    if (isGoogleFederated) {
+      const linkedProfile = await resolveLinkedProfileFromDb(auth.userId);
+      if (linkedProfile) {
+        const flags = resolveRoleFlags(linkedProfile.role, []);
+        return {
+          ...auth,
+          userId: linkedProfile.userId,
+          role: linkedProfile.role,
+          isAdmin: flags.isAdmin,
+          isModerator: flags.isModerator,
+        };
+      }
+    }
+
+    if (!ACTIVE_ROLES.has(auth.role)) {
+      const profileRole = await resolveProfileRoleFromDb(auth.userId);
+      if (profileRole) {
+        const flags = resolveRoleFlags(profileRole, []);
+        return {
+          ...auth,
+          role: profileRole,
+          isAdmin: auth.isAdmin || flags.isAdmin,
+          isModerator: auth.isModerator || flags.isModerator,
+        };
+      }
     }
   }
 
