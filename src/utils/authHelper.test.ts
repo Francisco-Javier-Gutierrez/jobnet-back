@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { extractAuthContext, getVerifier, normalizeRole } from "./authHelper";
+import { extractAuthContext, getVerifier, isHeaderAuthAllowed, normalizeRole } from "./authHelper";
 
 describe("authHelper utility", () => {
   const originalEnv = process.env;
@@ -80,6 +80,91 @@ describe("authHelper utility", () => {
     expect(res.userId).toBe("test-mod");
     expect(res.role).toBe("ADMIN");
     expect(res.isModerator).toBe(true);
+  });
+
+  it("should ignore x-user-* headers in production (no role spoofing)", async () => {
+    process.env.NODE_ENV = "production";
+    process.env.VITEST = "false";
+    process.env.IS_OFFLINE = "false";
+    const event = {
+      headers: {
+        "x-user-id": "attacker",
+        "x-user-role": "ADMIN",
+        "x-user-email": "attacker@evil.test",
+      },
+    };
+
+    try {
+      const res = await extractAuthContext(event);
+      expect(res.isAuthenticated).toBe(false);
+      expect(res.isAdmin).toBe(false);
+      expect(res.isModerator).toBe(false);
+      expect(res.userId).toBe("");
+      expect(res.authSource).toBe("none");
+      expect(isHeaderAuthAllowed()).toBe(false);
+    } finally {
+      process.env.VITEST = "true";
+      process.env.NODE_ENV = "test";
+    }
+  });
+
+  it("should grant admin only on exact ADMIN group (not substring matches)", async () => {
+    process.env.NODE_ENV = "production";
+    const event = {
+      requestContext: {
+        authorizer: {
+          jwt: {
+            claims: {
+              sub: "user-1",
+              "cognito:groups": ["MODEL_TEAM", "ADMINISTRATION", "MODERATION"],
+            },
+          },
+        },
+      },
+    };
+
+    const res = await extractAuthContext(event);
+    expect(res.isAuthenticated).toBe(true);
+    expect(res.isAdmin).toBe(false);
+    expect(res.isModerator).toBe(false);
+  });
+
+  it("should grant moderator on exact MODERATOR group and reject substring scopes", async () => {
+    process.env.NODE_ENV = "production";
+    const modEvent = {
+      requestContext: {
+        authorizer: {
+          jwt: {
+            claims: { sub: "mod-1", "cognito:groups": ["MODERATOR"] },
+          },
+        },
+      },
+    };
+    const modRes = await extractAuthContext(modEvent);
+    expect(modRes.isModerator).toBe(true);
+    expect(modRes.isAdmin).toBe(false);
+
+    const scopeEvent = {
+      requestContext: {
+        authorizer: {
+          claims: { sub: "user-2", scope: "jobnet/administration jobnet/model-preview" },
+        },
+      },
+    };
+    const scopeRes = await extractAuthContext(scopeEvent);
+    expect(scopeRes.isAdmin).toBe(false);
+    expect(scopeRes.isModerator).toBe(false);
+
+    const adminScopeEvent = {
+      requestContext: {
+        authorizer: {
+          claims: { sub: "admin-2", scope: "jobnet/admin jobnet/candidate" },
+        },
+      },
+    };
+    const adminScopeRes = await extractAuthContext(adminScopeEvent);
+    expect(adminScopeRes.isAdmin).toBe(true);
+    expect(adminScopeRes.isModerator).toBe(true);
   });
 
   it("should return null verifier when in local or test mode", () => {

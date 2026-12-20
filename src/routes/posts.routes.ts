@@ -1,12 +1,12 @@
 import { Router } from "express";
-import { adaptHandler } from "../middlewares/adapter";
-import { getPosts, createPost, sharePost } from "../handlers/posts/postsCrud";
+import { adaptHandler } from "../infrastructure/express/lambda-adapter";
+import { getPosts, createPost, sharePost } from "../modules/social/presentation/posts.controller";
 import {
   toggleLikePost,
   addCommentPost,
   deleteCommentPost,
   toggleBookmarkPost,
-} from "../handlers/posts/interactions";
+} from "../modules/social/presentation/post-interactions.controller";
 
 const router = Router();
 

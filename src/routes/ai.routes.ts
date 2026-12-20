@@ -1,6 +1,6 @@
 import { Router } from "express";
-import { adaptHandler } from "../middlewares/adapter";
-import { getUserAiCooldown } from "../handlers/applications";
+import { adaptHandler } from "../infrastructure/express/lambda-adapter";
+import { getUserAiCooldown } from "../modules/applications/presentation/application-query.controller";
 
 const router = Router();
 

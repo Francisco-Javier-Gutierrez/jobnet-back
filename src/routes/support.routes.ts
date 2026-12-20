@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { adaptHandler } from "../middlewares/adapter";
+import { adaptHandler } from "../infrastructure/express/lambda-adapter";
 import {
   createSupportTicket,
   getMySupportTickets,
@@ -7,8 +7,9 @@ import {
   getSupportTicketMessages,
   sendSupportTicketMessage,
   claimSupportTicket,
+  blockSupportTicket,
   resolveSupportTicket,
-} from "../handlers/support/tickets";
+} from "../modules/messaging/presentation/support.controller";
 
 const router = Router();
 
@@ -19,6 +20,7 @@ router.get("/tickets", adaptHandler(getAllSupportTickets));
 router.get("/tickets/:ticketId/messages", adaptHandler(getSupportTicketMessages));
 router.post("/tickets/:ticketId/messages", adaptHandler(sendSupportTicketMessage));
 router.post("/tickets/:ticketId/claim", adaptHandler(claimSupportTicket));
+router.post("/tickets/:ticketId/block", adaptHandler(blockSupportTicket));
 router.post("/tickets/:ticketId/resolve", adaptHandler(resolveSupportTicket));
 
 export default router;

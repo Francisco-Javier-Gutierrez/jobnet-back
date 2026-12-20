@@ -1,13 +1,47 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { mockDynamoSend } = vi.hoisted(() => {
+const { mockDynamoSend, mockCognitoSend, mockSendStyledEmail, mockS3Send } = vi.hoisted(() => {
   return {
     mockDynamoSend: vi.fn(),
+    mockCognitoSend: vi.fn(),
+    mockSendStyledEmail: vi.fn(),
+    mockS3Send: vi.fn(),
   };
 });
 
 vi.mock("@aws-sdk/client-dynamodb", () => ({
   DynamoDBClient: class {},
+}));
+
+vi.mock("@aws-sdk/client-s3", () => ({
+  S3Client: class {
+    send = mockS3Send;
+  },
+  ListObjectsV2Command: class {
+    constructor(public params: any) {}
+  },
+  DeleteObjectsCommand: class {
+    constructor(public params: any) {}
+  },
+}));
+
+vi.mock("@aws-sdk/client-cognito-identity-provider", () => ({
+  CognitoIdentityProviderClient: class {
+    send = mockCognitoSend;
+  },
+  ListUsersCommand: class {
+    constructor(public params: any) {}
+  },
+  AdminDeleteUserCommand: class {
+    constructor(public params: any) {}
+  },
+  InitiateAuthCommand: class {
+    constructor(public params: any) {}
+  },
+}));
+
+vi.mock("../../utils/emailTemplate", () => ({
+  sendStyledJobNetEmail: mockSendStyledEmail,
 }));
 
 vi.mock("@aws-sdk/lib-dynamodb", () => ({
@@ -25,9 +59,19 @@ vi.mock("@aws-sdk/lib-dynamodb", () => ({
   QueryCommand: class {
     constructor(public params: any) {}
   },
+  DeleteCommand: class {
+    constructor(public params: any) {}
+  },
 }));
 
-import { getProfile, updateProfile, listProfiles } from "./userProfile";
+import * as authHelper from "../../utils/authHelper";
+import {
+  getProfile,
+  updateProfile,
+  listProfiles,
+  getDeleteRequirements,
+  deleteAccount,
+} from "./userProfile";
 
 describe("user profile handlers", () => {
   beforeEach(() => {
@@ -273,6 +317,610 @@ describe("user profile handlers", () => {
       mockDynamoSend.mockRejectedValueOnce(new Error("List error"));
       const res = await listProfiles({} as any, {} as any, () => {});
       expect(res.statusCode).toBe(500);
+    });
+  });
+
+  describe("deleteAccount", () => {
+    it("should return 400 on invalid id", async () => {
+      const event = {
+        pathParameters: { id: "bad#id" },
+        headers: { "x-user-id": "u-1" },
+      } as any;
+      const res = await deleteAccount(event, {} as any, () => {});
+      expect(res.statusCode).toBe(400);
+    });
+
+    it("should return 401 when unauthenticated", async () => {
+      const event = {
+        pathParameters: { id: "u-1" },
+        headers: {},
+      } as any;
+      const res = await deleteAccount(event, {} as any, () => {});
+      expect(res.statusCode).toBe(401);
+    });
+
+    it("should reject header-only callers with 401 when JWT verifier is configured", async () => {
+      const spy = vi.spyOn(authHelper, "getVerifier").mockReturnValue({ verify: vi.fn() } as any);
+      try {
+        const event = {
+          pathParameters: { id: "u-1" },
+          headers: { "x-user-id": "u-1" },
+        } as any;
+        const res = await deleteAccount(event, {} as any, () => {});
+        expect(res.statusCode).toBe(401);
+        expect(mockDynamoSend).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it("should return 403 when non-owner non-admin tries to delete another user", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: {
+          PK: "USER#u-1",
+          SK: "METADATA",
+          usuarioUuid: "u-1",
+          email: "owner@example.com",
+        },
+      });
+      const event = {
+        pathParameters: { id: "u-1" },
+        headers: { "x-user-id": "attacker-1" },
+      } as any;
+      const res = await deleteAccount(event, {} as any, () => {});
+      expect(res.statusCode).toBe(403);
+    });
+
+    it("should delete Cognito users, S3 objects, DynamoDB residual records, and send farewell email for candidate owner", async () => {
+      mockCognitoSend.mockReset();
+      mockSendStyledEmail.mockReset();
+      mockS3Send.mockReset();
+      mockSendStyledEmail.mockResolvedValueOnce({});
+      mockS3Send.mockImplementation(async (cmd: any) => {
+        if (cmd.constructor.name === "ListObjectsV2Command") {
+          if (cmd.params.Prefix === "uploads/resumes/u-1/") {
+            return { Contents: [{ Key: "uploads/resumes/u-1/old-cv.pdf" }], IsTruncated: false };
+          }
+          return { Contents: [], IsTruncated: false };
+        }
+        return {};
+      });
+
+      const prevPool = process.env.COGNITO_USER_POOL_ID;
+      process.env.COGNITO_USER_POOL_ID = "us-east-1_TestPool";
+      const spy = vi.spyOn(authHelper, "getVerifier").mockReturnValue(null);
+
+      try {
+        // Cognito ListUsers responses (sub u-1, sub google-sub, email) then AdminDeleteUser
+        mockCognitoSend
+          .mockResolvedValueOnce({ Users: [{ Username: "native-u-1", UserStatus: "CONFIRMED" }] })
+          .mockResolvedValueOnce({
+            Users: [{ Username: "Google_123", UserStatus: "EXTERNAL_PROVIDER" }],
+          })
+          .mockResolvedValueOnce({ Users: [{ Username: "native-u-1", UserStatus: "CONFIRMED" }] })
+          .mockResolvedValueOnce({})
+          .mockResolvedValueOnce({});
+
+        mockDynamoSend.mockImplementation(async (cmd: any) => {
+          const name = cmd.constructor.name;
+          if (name === "GetCommand") {
+            return {
+              Item: {
+                PK: "USER#u-1",
+                SK: "PROFILE",
+                usuarioUuid: "u-1",
+                nombre: "Ana López",
+                linkedGoogleSub: "Google_123",
+                origenRegistro: "LINKED_GOOGLE",
+                email: "user@example.com",
+                fotoPerfil:
+                  "https://jobnet-uploads-prod.s3.us-east-1.amazonaws.com/uploads/avatars/u-1/pic.png",
+                cvUrl:
+                  "https://jobnet-uploads-prod.s3.us-east-1.amazonaws.com/uploads/resumes/u-1/cv.pdf",
+                documentosAdicionales: [
+                  {
+                    url: "https://jobnet-uploads-prod.s3.us-east-1.amazonaws.com/uploads/documents/u-1/cert.pdf",
+                  },
+                ],
+              },
+            };
+          }
+          if (name === "QueryCommand") {
+            const { KeyConditionExpression, ExpressionAttributeValues } = cmd.params;
+            if (
+              KeyConditionExpression === "PK = :pk" &&
+              ExpressionAttributeValues[":pk"] === "USER#u-1"
+            ) {
+              return {
+                Items: [
+                  { PK: "USER#u-1", SK: "PROFILE" },
+                  { PK: "USER#u-1", SK: "NOTIF#1" },
+                  { PK: "USER#u-1", SK: "APP#job-9" },
+                  { PK: "USER#u-1", SK: "WS_CONNECTION#conn-1" },
+                ],
+              };
+            }
+            if (
+              KeyConditionExpression === "PK = :pk" &&
+              ExpressionAttributeValues[":pk"] === "USER#Google_123"
+            ) {
+              return { Items: [{ PK: "USER#Google_123", SK: "PROFILE" }] };
+            }
+            if (
+              KeyConditionExpression === "PK = :pk" &&
+              ExpressionAttributeValues[":pk"] === "CHAT#job-9#u-1"
+            ) {
+              return {
+                Items: [
+                  {
+                    PK: "CHAT#job-9#u-1",
+                    SK: "MSG#1",
+                    attachmentUrl:
+                      "https://jobnet-uploads-prod.s3.us-east-1.amazonaws.com/uploads/chat/u-1/portafolio.pdf",
+                  },
+                ],
+              };
+            }
+            if (
+              KeyConditionExpression === "GSI1PK = :pk" &&
+              ExpressionAttributeValues[":pk"] === "BOOKMARK#u-1"
+            ) {
+              return {
+                Items: [{ PK: "USER#u-1", SK: "BOOKMARK#post-99" }],
+              };
+            }
+            if (
+              KeyConditionExpression === "GSI1PK = :pk" &&
+              ExpressionAttributeValues[":pk"] === "POSTS#u-1"
+            ) {
+              return { Items: [{ PK: "POST#p-1", SK: "METADATA" }] };
+            }
+            if (
+              KeyConditionExpression === "PK = :pk" &&
+              ExpressionAttributeValues[":pk"] === "POST#p-1"
+            ) {
+              return {
+                Items: [
+                  {
+                    PK: "POST#p-1",
+                    SK: "METADATA",
+                    imageUrl:
+                      "https://jobnet-uploads-prod.s3.us-east-1.amazonaws.com/uploads/posts/u-1/post.jpg",
+                  },
+                  { PK: "POST#p-1", SK: "COMMENT#c-1" },
+                ],
+              };
+            }
+            if (
+              KeyConditionExpression === "GSI1PK = :pk" &&
+              ExpressionAttributeValues[":pk"] === "SUPPORT_TICKETS"
+            ) {
+              return { Items: [{ PK: "SUPPORT#tk-1", SK: "METADATA", userId: "u-1" }] };
+            }
+            if (
+              KeyConditionExpression === "PK = :pk" &&
+              ExpressionAttributeValues[":pk"] === "SUPPORT#tk-1"
+            ) {
+              return {
+                Items: [
+                  { PK: "SUPPORT#tk-1", SK: "METADATA" },
+                  { PK: "SUPPORT#tk-1", SK: "MSG#1" },
+                ],
+              };
+            }
+            return { Items: [] };
+          }
+          if (name === "DeleteCommand") {
+            return {};
+          }
+          return {};
+        });
+
+        const event = {
+          pathParameters: { id: "u-1" },
+          headers: { "x-user-id": "u-1", "x-user-email": "user@example.com" },
+        } as any;
+
+        const res = await deleteAccount(event, {} as any, () => {});
+        expect(res.statusCode).toBe(200);
+        const body = JSON.parse(res.body);
+        expect(body.message).toContain("eliminada");
+        expect(body.farewellEmailSent).toBe(true);
+        expect(body.deletedS3ObjectsCount).toBe(6);
+
+        const cognitoDeleted = mockCognitoSend.mock.calls
+          .filter((c) => c[0].constructor.name === "AdminDeleteUserCommand")
+          .map((c) => c[0].params.Username);
+        expect(cognitoDeleted).toEqual(["native-u-1", "Google_123"]);
+
+        const deletedKeys = mockDynamoSend.mock.calls
+          .filter((c) => c[0].constructor.name === "DeleteCommand")
+          .map((c) => `${c[0].params.Key.PK}|${c[0].params.Key.SK}`);
+        expect(deletedKeys).toContain("USER#u-1|PROFILE");
+        expect(deletedKeys).toContain("USER#u-1|NOTIF#1");
+        expect(deletedKeys).toContain("USER#u-1|APP#job-9");
+        expect(deletedKeys).toContain("JOB#job-9|APP#u-1");
+        expect(deletedKeys).toContain("CHAT#job-9#u-1|MSG#1");
+        expect(deletedKeys).toContain("WS_CONNECTION#conn-1|METADATA");
+        expect(deletedKeys).toContain("USER#Google_123|PROFILE");
+        expect(deletedKeys).toContain("USER#u-1|BOOKMARK#post-99");
+        expect(deletedKeys).toContain("POST#p-1|METADATA");
+        expect(deletedKeys).toContain("POST#p-1|COMMENT#c-1");
+        expect(deletedKeys).toContain("SUPPORT#tk-1|METADATA");
+        expect(deletedKeys).toContain("SUPPORT#tk-1|MSG#1");
+
+        const s3DeleteCall = mockS3Send.mock.calls.find(
+          (c) => c[0].constructor.name === "DeleteObjectsCommand",
+        );
+        expect(s3DeleteCall).toBeDefined();
+        const deletedS3Keys = s3DeleteCall![0].params.Delete.Objects.map((o: any) => o.Key);
+        expect(deletedS3Keys).toEqual(
+          expect.arrayContaining([
+            "uploads/avatars/u-1/pic.png",
+            "uploads/resumes/u-1/cv.pdf",
+            "uploads/resumes/u-1/old-cv.pdf",
+            "uploads/documents/u-1/cert.pdf",
+            "uploads/chat/u-1/portafolio.pdf",
+            "uploads/posts/u-1/post.jpg",
+          ]),
+        );
+
+        expect(mockSendStyledEmail).toHaveBeenCalledTimes(1);
+        expect(mockSendStyledEmail).toHaveBeenCalledWith(
+          expect.objectContaining({
+            to: "user@example.com",
+            source: "contacto@franciscojgh.com",
+            subject: expect.stringContaining("eliminación de tu cuenta"),
+            templateOptions: expect.objectContaining({
+              recipientName: "Ana López",
+              badgeText: "Despedida de JobNet",
+            }),
+          }),
+        );
+      } finally {
+        spy.mockRestore();
+        if (prevPool === undefined) delete process.env.COGNITO_USER_POOL_ID;
+        else process.env.COGNITO_USER_POOL_ID = prevPool;
+      }
+    });
+
+    it("should enforce password for linked accounts and allow strictly-Google without password", async () => {
+      mockCognitoSend.mockReset();
+      mockSendStyledEmail.mockReset();
+      mockSendStyledEmail.mockResolvedValue({});
+      const prevPool = process.env.COGNITO_USER_POOL_ID;
+      const prevClient = process.env.COGNITO_CLIENT_ID;
+      process.env.COGNITO_USER_POOL_ID = "us-east-1_TestPool";
+      process.env.COGNITO_CLIENT_ID = "client-123";
+      const spy = vi.spyOn(authHelper, "getVerifier").mockReturnValue(null);
+
+      try {
+        // 1) Linked account missing password -> 400
+        mockDynamoSend.mockResolvedValueOnce({
+          Item: {
+            PK: "USER#u-linked",
+            SK: "PROFILE",
+            usuarioUuid: "u-linked",
+            linkedGoogleSub: "Google_55",
+            origenRegistro: "LINKED_GOOGLE",
+            isFederated: true,
+            email: "linked@example.com",
+          },
+        });
+        mockCognitoSend.mockResolvedValueOnce({
+          Users: [{ Username: "linked@example.com", UserStatus: "CONFIRMED" }],
+        });
+        mockCognitoSend.mockResolvedValueOnce({
+          Users: [{ Username: "Google_55", UserStatus: "EXTERNAL_PROVIDER" }],
+        });
+        mockCognitoSend.mockResolvedValueOnce({
+          Users: [{ Username: "linked@example.com", UserStatus: "CONFIRMED" }],
+        });
+
+        const missingPwdRes = await deleteAccount(
+          {
+            pathParameters: { id: "u-linked" },
+            headers: { "x-user-id": "u-linked", "x-user-email": "linked@example.com" },
+          } as any,
+          {} as any,
+          () => {},
+        );
+        expect(missingPwdRes.statusCode).toBe(400);
+
+        // 2) Linked account wrong password -> 401
+        mockCognitoSend.mockReset();
+        mockDynamoSend.mockResolvedValueOnce({
+          Item: {
+            PK: "USER#u-linked",
+            SK: "PROFILE",
+            usuarioUuid: "u-linked",
+            linkedGoogleSub: "Google_55",
+            origenRegistro: "LINKED_GOOGLE",
+            isFederated: true,
+            email: "linked@example.com",
+          },
+        });
+        mockCognitoSend
+          .mockResolvedValueOnce({
+            Users: [{ Username: "linked@example.com", UserStatus: "CONFIRMED" }],
+          })
+          .mockResolvedValueOnce({ Users: [] })
+          .mockResolvedValueOnce({ Users: [] })
+          .mockRejectedValueOnce(
+            Object.assign(new Error("Invalid password"), { name: "NotAuthorizedException" }),
+          );
+
+        const wrongPwdRes = await deleteAccount(
+          {
+            pathParameters: { id: "u-linked" },
+            headers: { "x-user-id": "u-linked", "x-user-email": "linked@example.com" },
+            body: JSON.stringify({ password: "WrongPassword!" }),
+          } as any,
+          {} as any,
+          () => {},
+        );
+        expect(wrongPwdRes.statusCode).toBe(401);
+
+        // 3) Strictly Google account without password -> 200 and sends farewell email even if SES fails
+        mockCognitoSend.mockReset();
+        mockSendStyledEmail.mockRejectedValueOnce(new Error("SES sandbox"));
+        mockDynamoSend.mockImplementation(async (cmd: any) => {
+          if (cmd.constructor.name === "GetCommand") {
+            return {
+              Item: {
+                PK: "USER#Google_only",
+                SK: "PROFILE",
+                tipoUsuario: "CANDIDATO",
+                origenRegistro: "GOOGLE_OAUTH",
+                isFederated: true,
+                email: "gonly@example.com",
+              },
+            };
+          }
+          if (cmd.constructor.name === "QueryCommand") return { Items: [] };
+          return {};
+        });
+        mockCognitoSend
+          .mockResolvedValueOnce({
+            Users: [{ Username: "Google_only", UserStatus: "EXTERNAL_PROVIDER" }],
+          })
+          .mockResolvedValueOnce({ Users: [] })
+          .mockResolvedValueOnce({});
+
+        const googleOnlyRes = await deleteAccount(
+          {
+            pathParameters: { id: "Google_only" },
+            headers: { "x-user-id": "Google_only", "x-user-email": "gonly@example.com" },
+          } as any,
+          {} as any,
+          () => {},
+        );
+        expect(googleOnlyRes.statusCode).toBe(200);
+        const googleBody = JSON.parse(googleOnlyRes.body);
+        expect(googleBody.farewellEmailSent).toBe(false);
+        expect(googleBody.farewellEmailWarning).toContain("SES sandbox");
+        expect(mockSendStyledEmail).toHaveBeenCalledWith(
+          expect.objectContaining({ to: "gonly@example.com" }),
+        );
+      } finally {
+        spy.mockRestore();
+        if (prevPool === undefined) delete process.env.COGNITO_USER_POOL_ID;
+        else process.env.COGNITO_USER_POOL_ID = prevPool;
+        if (prevClient === undefined) delete process.env.COGNITO_CLIENT_ID;
+        else process.env.COGNITO_CLIENT_ID = prevClient;
+      }
+    });
+
+    it("should delete organization vacancies and jobs while leaving other companies untouched", async () => {
+      mockSendStyledEmail.mockReset();
+      mockSendStyledEmail.mockResolvedValue({});
+      const deletedKeys: string[] = [];
+      mockDynamoSend.mockImplementation(async (cmd: any) => {
+        const name = cmd.constructor.name;
+        if (name === "GetCommand") {
+          return {
+            Item: {
+              PK: "USER#org-1",
+              SK: "PROFILE",
+              usuarioUuid: "org-1",
+              tipoUsuario: "organizacion",
+              email: "hr@org1.com",
+            },
+          };
+        }
+        if (name === "QueryCommand") {
+          const { KeyConditionExpression, ExpressionAttributeValues } = cmd.params;
+          if (
+            KeyConditionExpression === "GSI1PK = :pk" &&
+            ExpressionAttributeValues[":pk"] === "VACANCIES"
+          ) {
+            return {
+              Items: [
+                {
+                  PK: "VACANCY#v-1",
+                  SK: "METADATA",
+                  uuid: "v-1",
+                  empresaUuid: "org-1",
+                },
+                {
+                  PK: "VACANCY#v-other",
+                  SK: "METADATA",
+                  uuid: "v-other",
+                  empresaUuid: "org-2",
+                },
+              ],
+            };
+          }
+          if (
+            KeyConditionExpression === "PK = :pk" &&
+            ExpressionAttributeValues[":pk"] === "VACANCY#v-1"
+          ) {
+            return { Items: [{ PK: "VACANCY#v-1", SK: "METADATA" }] };
+          }
+          if (
+            KeyConditionExpression === "PK = :pk" &&
+            ExpressionAttributeValues[":pk"] === "JOB#v-1"
+          ) {
+            return { Items: [{ PK: "JOB#v-1", SK: "APP#u-9" }] };
+          }
+          if (
+            KeyConditionExpression === "PK = :pk" &&
+            ExpressionAttributeValues[":pk"] === "CHAT#v-1#u-9"
+          ) {
+            return { Items: [{ PK: "CHAT#v-1#u-9", SK: "MSG#1" }] };
+          }
+          if (
+            KeyConditionExpression === "PK = :pk" &&
+            ExpressionAttributeValues[":pk"] === "SUSPENSION#org-1"
+          ) {
+            return { Items: [{ PK: "SUSPENSION#org-1", SK: "GRACE_PERIOD" }] };
+          }
+          if (
+            KeyConditionExpression === "PK = :pk" &&
+            ExpressionAttributeValues[":pk"] === "APPEAL_CHAT#org-1"
+          ) {
+            return { Items: [{ PK: "APPEAL_CHAT#org-1", SK: "MSG#1" }] };
+          }
+          if (
+            KeyConditionExpression === "PK = :pk" &&
+            ExpressionAttributeValues[":pk"] === "VACANCY_SUSPENSION#v-1"
+          ) {
+            return { Items: [{ PK: "VACANCY_SUSPENSION#v-1", SK: "GRACE_PERIOD" }] };
+          }
+          return { Items: [] };
+        }
+        if (name === "DeleteCommand") {
+          deletedKeys.push(`${cmd.params.Key.PK}|${cmd.params.Key.SK}`);
+          return {};
+        }
+        return {};
+      });
+
+      const event = {
+        pathParameters: { id: "org-1" },
+        headers: { "x-user-id": "org-1" },
+      } as any;
+      const res = await deleteAccount(event, {} as any, () => {});
+      expect(res.statusCode).toBe(200);
+      expect(deletedKeys).toContain("VACANCY#v-1|METADATA");
+      expect(deletedKeys).toContain("JOB#v-1|APP#u-9");
+      expect(deletedKeys).toContain("USER#u-9|APP#v-1");
+      expect(deletedKeys).toContain("CHAT#v-1#u-9|MSG#1");
+      expect(deletedKeys).toContain("SUSPENSION#org-1|GRACE_PERIOD");
+      expect(deletedKeys).toContain("APPEAL_CHAT#org-1|MSG#1");
+      expect(deletedKeys).toContain("VACANCY_SUSPENSION#v-1|GRACE_PERIOD");
+      expect(deletedKeys).not.toContain("VACANCY#v-other|METADATA");
+      expect(mockSendStyledEmail).toHaveBeenCalledWith(
+        expect.objectContaining({ to: "hr@org1.com" }),
+      );
+    });
+
+    it("should report requiresPassword=true for linked Google and false for strictly Google via getDeleteRequirements", async () => {
+      mockCognitoSend.mockReset();
+      const prevPool = process.env.COGNITO_USER_POOL_ID;
+      process.env.COGNITO_USER_POOL_ID = "us-east-1_TestPool";
+      const spy = vi.spyOn(authHelper, "getVerifier").mockReturnValue(null);
+
+      try {
+        mockDynamoSend.mockResolvedValueOnce({
+          Item: {
+            PK: "USER#u-1",
+            SK: "PROFILE",
+            linkedGoogleSub: "Google_123",
+            origenRegistro: "LINKED_GOOGLE",
+            isFederated: true,
+            email: "user@example.com",
+          },
+        });
+        mockCognitoSend
+          .mockResolvedValueOnce({
+            Users: [{ Username: "user@example.com", UserStatus: "CONFIRMED" }],
+          })
+          .mockResolvedValueOnce({
+            Users: [{ Username: "Google_123", UserStatus: "EXTERNAL_PROVIDER" }],
+          })
+          .mockResolvedValueOnce({ Users: [] });
+
+        const linkedRes = await getDeleteRequirements(
+          {
+            pathParameters: { id: "u-1" },
+            headers: { "x-user-id": "u-1", "x-user-email": "user@example.com" },
+          } as any,
+          {} as any,
+          () => {},
+        );
+        expect(linkedRes.statusCode).toBe(200);
+        expect(JSON.parse(linkedRes.body)).toEqual({
+          requiresPassword: true,
+          isFederated: true,
+          isLinkedAccount: true,
+        });
+
+        mockCognitoSend.mockReset();
+        mockDynamoSend.mockResolvedValueOnce({
+          Item: {
+            PK: "USER#Google_77",
+            SK: "PROFILE",
+            tipoUsuario: "CANDIDATO",
+            origenRegistro: "GOOGLE_OAUTH",
+            isFederated: true,
+            email: "strict@example.com",
+          },
+        });
+        mockCognitoSend
+          .mockResolvedValueOnce({
+            Users: [{ Username: "Google_77", UserStatus: "EXTERNAL_PROVIDER" }],
+          })
+          .mockResolvedValueOnce({ Users: [] });
+
+        const googleRes = await getDeleteRequirements(
+          {
+            pathParameters: { id: "Google_77" },
+            headers: { "x-user-id": "Google_77", "x-user-email": "strict@example.com" },
+          } as any,
+          {} as any,
+          () => {},
+        );
+        expect(googleRes.statusCode).toBe(200);
+        expect(JSON.parse(googleRes.body)).toEqual({
+          requiresPassword: false,
+          isFederated: true,
+          isLinkedAccount: false,
+        });
+      } finally {
+        spy.mockRestore();
+        if (prevPool === undefined) delete process.env.COGNITO_USER_POOL_ID;
+        else process.env.COGNITO_USER_POOL_ID = prevPool;
+      }
+    });
+
+    it("should return 500 without deleting DynamoDB items if Cognito deletion fails", async () => {
+      mockCognitoSend.mockReset();
+      const prevPool = process.env.COGNITO_USER_POOL_ID;
+      process.env.COGNITO_USER_POOL_ID = "us-east-1_TestPool";
+      const spy = vi.spyOn(authHelper, "getVerifier").mockReturnValue(null);
+
+      try {
+        mockDynamoSend.mockResolvedValueOnce({
+          Item: { PK: "USER#u-1", SK: "PROFILE", usuarioUuid: "u-1" },
+        });
+        mockCognitoSend.mockRejectedValueOnce(new Error("Cognito failure"));
+
+        const event = {
+          pathParameters: { id: "u-1" },
+          headers: { "x-user-id": "u-1" },
+        } as any;
+        const res = await deleteAccount(event, {} as any, () => {});
+        expect(res.statusCode).toBe(500);
+        const deleteCalls = mockDynamoSend.mock.calls.filter(
+          (c) => c[0].constructor.name === "DeleteCommand",
+        );
+        expect(deleteCalls).toHaveLength(0);
+      } finally {
+        spy.mockRestore();
+        if (prevPool === undefined) delete process.env.COGNITO_USER_POOL_ID;
+        else process.env.COGNITO_USER_POOL_ID = prevPool;
+      }
     });
   });
 });

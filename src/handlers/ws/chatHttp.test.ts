@@ -213,5 +213,24 @@ describe("chat HTTP handlers", () => {
       );
       expect(res.statusCode).toBe(500);
     });
+
+    it("should ignore body.senderId and reject unauthenticated callers in production (401)", async () => {
+      const prev = process.env.NODE_ENV;
+      process.env.NODE_ENV = "production";
+      try {
+        const res = await sendChatMessageHttp(
+          {
+            pathParameters: { jobId: "job-1", candidateId: "cand-1" },
+            body: JSON.stringify({ senderId: "victim-user", text: "Spoofed message" }),
+          } as any,
+          {} as any,
+          () => {},
+        );
+        expect(res.statusCode).toBe(401);
+        expect(mockDynamoSend).not.toHaveBeenCalled();
+      } finally {
+        process.env.NODE_ENV = prev;
+      }
+    });
   });
 });

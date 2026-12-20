@@ -110,7 +110,21 @@ Para evitar colisiones de puertos (`EADDRINUSE`) al ejecutar simultáneamente el
 
 ---
 
-## 6. Resumen de Comandos de Calidad
+## 6. Convenciones del Refactor (Kernel y Módulos)
+
+Estas reglas aplican al código nuevo (`src/config/**`, `src/shared/**`, `src/modules/**`, `src/infrastructure/**`, `tests/**`) y están forzadas por ESLint:
+
+- **Configuración centralizada**: leer variables de entorno únicamente a través de `getEnv()` / `loadEnv()` de `src/config/env.ts`. Prohibido `process.env` en `src/shared`, `src/modules` y `src/config` (solo `infrastructure/aws` y entrypoints Lambda pueden leerlo si es imprescindible).
+- **Sin `any`** en código nuevo (`@typescript-eslint/no-explicit-any: error`), sin `console.*` (usar `createLogger(module)` de `src/shared/logger.ts`), sin `Math.random()` para IDs (usar `newId()` / `newPrefixedId()` de `src/shared/ids.ts`), sin `new RegExp` en rutas de request.
+- **Claves DynamoDB centralizadas**: todos los prefijos y builders viven en `src/shared/db/keys.ts` (`Keys.*`). Prohibido concatenar `USER#`, `VACANCY#`, `JOB#`, `CHAT#`, etc. fuera de ese archivo.
+- **Respuestas y errores**: usar los helpers de `src/shared/http` (`ok`, `created`, `noContent`, `fail`, `jsonResponse`, `buildCorsHeaders`) y lanzar errores tipados de `src/shared/errors` (`ValidationError`, `UnauthorizedError`, `ForbiddenError`, `NotFoundError`, `ConflictError`, `TooManyRequestsError`, `UpstreamError`). El wrapper `runHttpHandler` mapea errores sin filtrar mensajes internos y añade `requestId`.
+- **Validación**: esquemas Zod reutilizables en `src/shared/validation/schemas.ts`; parsear body/query/params con `parseJsonBody`, `validateSchema`, `validateAndParse` o `parseParams` de `src/shared/http/request-parsers.ts`.
+- **Autorización**: usar `resolveAuthContext` y los guards (`requireAuth`, `requireRole`, `requireAdmin`, `requireModerator`, `requireOwnerOrPrivileged`) de `src/shared/auth`. En producción la identidad proviene solo de authorizer/JWT verificado; las cabeceras `x-user-*` solo se aceptan con `allowHeaderAuth` (offline/tests).
+- **Acceso a AWS**: instanciar clientes solo en `src/infrastructure/aws/*` (`getDocumentClient()`, `getSesClient()`, `getS3Client()`); los repositorios/gateways los consumen; nunca crear clientes dentro de handlers.
+- **Utilidades de datos**: `queryAllPages` (paginación con límite), `buildUpdateExpression`, `sanitizeItem`, `isConditionalCheckFailedError`, `isGoneError` de `src/shared/db`.
+- Los archivos legacy (`src/handlers/**`, `src/utils/**` antiguos) se migran por dominio (F2–F9); hasta entonces sus fachadas mantienen los exports públicos existentes.
+
+## 7. Resumen de Comandos de Calidad
 
 Antes de hacer commit o push, asegúrate de que el ciclo de calidad se ejecute sin advertencias ni errores:
 
@@ -127,3 +141,22 @@ npm run test           # Ejecuta la suite de pruebas unitarias con Vitest
 npm run test:coverage  # Ejecuta pruebas y reporte de cobertura v8
 npm run build          # Compila TypeScript a JavaScript
 ```
+
+
+---
+
+## Convenciones post-refactor (F0–F9)
+
+- **Configuración**: usa exclusivamente `src/config/env.ts` (`getEnv()`, `getFreshEnv()`, `getFreshAiEnv()`). Prohibido leer `process.env` fuera de config/entrypoints.
+- **Claves DynamoDB**: centralizadas en `src/shared/db/keys.ts` (`Keys.*`, `Prefix`, `pk`, `sk`). No concatenar prefijos como `USER#` o `VACANCY#` fuera de `keys.ts`.
+- **Módulos**: el código nuevo vive en `src/modules/<dominio>/{domain,application,infrastructure,presentation}`; los controllers Express/Lambda son delgados y delegan en casos de uso/servicios.
+- **Lint estricto**: `src/modules/**`, `src/shared/**`, `src/config/**`, `src/infrastructure/**` y `tests/**` no admiten `any`, `console.*`, `process.env`, `Math.random()`, `new RegExp` ni prefijos de clave literales.
+- **Tiempo/IDs**: usar `nowIso()` y `newId()`/`newPrefixedId()` de `src/shared`.
+- **Realtime**: los envíos WebSocket pasan por `WebSocketBroadcaster` y `getApiGatewayManagementClient()`; ningún módulo instancia `ApiGatewayManagementApiClient` directamente.
+- **Notificaciones**: usar `NotificationService` para in-app/push; `offline-notification.service` conserva el formato legacy de chat.
+- **Scans**: prohibido introducir `ScanCommand` en flujos de request nuevos; usar Query/GSI o documentar deuda de migración/backfill.
+- **Fachadas legacy**: los archivos en `handlers/**` y `utils/{validator,dtoEnricher,...}.ts` que re-exportan módulos se mantienen temporalmente por compatibilidad; no añadir lógica nueva allí.
+- **Scripts operativos**: en `scripts/` (fuera de `tsconfig`/`dist`), sin correos personales hardcodeados; usar variables de entorno.
+- **Comandos**: `npm run check` = lint + typecheck + test + build; `npm run check:full` añade format:check + coverage.
+
+Ver `docs/ARCHITECTURE.md` y `docs/FASE_*_EJECUCION.md` para el detalle y la deuda residual.

@@ -41,4 +41,19 @@ describe("Express Application Entrypoint", () => {
     expect(res.status).not.toBe(404);
     expect(res.status).toBe(401);
   });
+
+  it("Allows CORS for explicit whitelisted origins", async () => {
+    const res = await request(app).get("/health").set("Origin", "https://jobnet.franciscojgh.com");
+    expect(res.headers["access-control-allow-origin"]).toBe("https://jobnet.franciscojgh.com");
+  });
+
+  it("Does NOT reflect CORS for unknown or spoofed origins", async () => {
+    const evil = await request(app).get("/health").set("Origin", "https://evil.example.com");
+    expect(evil.headers["access-control-allow-origin"]).toBeUndefined();
+
+    const fakeSubdomain = await request(app)
+      .get("/health")
+      .set("Origin", "https://attacker.cloudfront.net");
+    expect(fakeSubdomain.headers["access-control-allow-origin"]).toBeUndefined();
+  });
 });

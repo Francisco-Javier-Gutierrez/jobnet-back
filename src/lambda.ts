@@ -1,5 +1,16 @@
 import serverlessExpress from "@codegenie/serverless-express";
+import type { APIGatewayProxyEvent, APIGatewayProxyResult, Callback, Context } from "aws-lambda";
 import { app } from "./app";
 
-// Wrap Express application into standard AWS Lambda Handler
-export const handler = serverlessExpress({ app });
+const expressHandler = serverlessExpress({ app });
+
+/** HTTP API Gateway Lambda entrypoint (maintenance actions live in infrastructure/lambda/terms-sync). */
+export const handler = async (
+  event: APIGatewayProxyEvent,
+  context: Context,
+  callback: Callback<APIGatewayProxyResult>,
+): Promise<APIGatewayProxyResult | void> => {
+  return await expressHandler(event, context, callback);
+};
+
+export default handler;

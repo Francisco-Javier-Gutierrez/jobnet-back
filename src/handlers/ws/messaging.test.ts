@@ -376,4 +376,61 @@ describe("ws messaging engine", () => {
       expect(res.statusCode).toBe(500);
     });
   });
+
+  describe("sendMessage - Support Ticket Chat Lock", () => {
+    it("should return 403 if support ticket is closed (RESUELTO)", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: {
+          PK: "SUPPORT#ticket-1",
+          SK: "METADATA",
+          ticketId: "ticket-1",
+          status: "RESUELTO",
+          assignedModeratorId: "mod-1",
+        },
+      });
+
+      const event = {
+        requestContext: {
+          connectionId: "conn-1",
+          authorizer: { principalId: "user-1", role: "CANDIDATO" },
+        },
+        body: JSON.stringify({
+          ticketId: "ticket-1",
+          text: "Mensaje tras cierre",
+        }),
+      } as any;
+
+      const res = await sendMessage(event);
+      expect(res.statusCode).toBe(403);
+      expect(JSON.parse(res.body).error).toContain("solo lectura");
+    });
+
+    it("should return 403 if support ticket chatBlocked is true", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: {
+          PK: "SUPPORT#ticket-2",
+          SK: "METADATA",
+          ticketId: "ticket-2",
+          status: "EN_ATENCION",
+          chatBlocked: true,
+          assignedModeratorId: "mod-1",
+        },
+      });
+
+      const event = {
+        requestContext: {
+          connectionId: "conn-1",
+          authorizer: { principalId: "mod-1", role: "MODERADOR" },
+        },
+        body: JSON.stringify({
+          ticketId: "ticket-2",
+          text: "Mensaje bloqueado",
+        }),
+      } as any;
+
+      const res = await sendMessage(event);
+      expect(res.statusCode).toBe(403);
+      expect(JSON.parse(res.body).error).toContain("bloqueada por moderación");
+    });
+  });
 });

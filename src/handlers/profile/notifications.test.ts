@@ -22,12 +22,17 @@ vi.mock("@aws-sdk/lib-dynamodb", () => ({
   UpdateCommand: class {
     constructor(public params: any) {}
   },
+  DeleteCommand: class {
+    constructor(public params: any) {}
+  },
 }));
 
 import {
   getNotifications,
   markNotificationRead,
   markAllNotificationsRead,
+  deleteNotification,
+  deleteAllNotifications,
   sendCustomPushNotification,
   getPushSubscribers,
   notifyCvInteraction,
@@ -165,6 +170,79 @@ describe("profile notifications handlers", () => {
         () => {},
       );
       expect(res.statusCode).toBe(500);
+    });
+  });
+
+  describe("deleteNotification", () => {
+    it("should return 400 if userId or notifId is missing", async () => {
+      const res = await deleteNotification({ pathParameters: {} } as any, {} as any, () => {});
+      expect(res.statusCode).toBe(400);
+    });
+
+    it("should return 404 if notification is not found", async () => {
+      mockDynamoSend.mockResolvedValueOnce({ Items: [] });
+      const res = await deleteNotification(
+        { pathParameters: { id: "u-1", notifId: "notif-999" } } as any,
+        {} as any,
+        () => {},
+      );
+      expect(res.statusCode).toBe(404);
+    });
+
+    it("should delete a single notification", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Items: [
+          {
+            PK: "USER#u-1",
+            SK: "NOTIFICATION#2026-01-01#notif-1",
+            id: "notif-1",
+          },
+        ],
+      });
+      mockDynamoSend.mockResolvedValueOnce({});
+
+      const res = await deleteNotification(
+        { pathParameters: { id: "u-1", notifId: "notif-1" } } as any,
+        {} as any,
+        () => {},
+      );
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body).message).toBe("Notification deleted");
+    });
+
+    it("should return 500 on database error", async () => {
+      mockDynamoSend.mockRejectedValueOnce(new Error("Delete error"));
+      const res = await deleteNotification(
+        { pathParameters: { id: "u-1", notifId: "notif-1" } } as any,
+        {} as any,
+        () => {},
+      );
+      expect(res.statusCode).toBe(500);
+    });
+  });
+
+  describe("deleteAllNotifications", () => {
+    it("should return 400 if id is missing", async () => {
+      const res = await deleteAllNotifications({ pathParameters: {} } as any, {} as any, () => {});
+      expect(res.statusCode).toBe(400);
+    });
+
+    it("should delete all notifications for the user", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Items: [
+          { PK: "USER#u-1", SK: "NOTIFICATION#1" },
+          { PK: "USER#u-1", SK: "NOTIFICATION#2" },
+        ],
+      });
+      mockDynamoSend.mockResolvedValue({});
+
+      const res = await deleteAllNotifications(
+        { pathParameters: { id: "u-1" } } as any,
+        {} as any,
+        () => {},
+      );
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body).deletedCount).toBe(2);
     });
   });
 

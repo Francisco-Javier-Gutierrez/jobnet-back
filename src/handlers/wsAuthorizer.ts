@@ -1,130 +1,123 @@
-import { CognitoJwtVerifier } from "aws-jwt-verify";
-import { normalizeRole } from "../utils/authHelper";
+import { createTokenVerifier, normalizeRole, resolveRoleFlags, Role } from "../shared/auth";
+import type { JwtPayload, TokenVerifier } from "../shared/auth";
 
-export const getVerifier = () => {
-  const userPoolId = process.env.COGNITO_USER_POOL_ID;
-  const isLocal =
-    userPoolId === "us-east-1_local" || !userPoolId || process.env.IS_OFFLINE === "true";
+/**
+ * LEGACY ENTRYPOINT: WebSocket Lambda authorizer.
+ * Uses the shared Cognito verifier + exact role/scope matching.
+ * Local mock authorization is ONLY allowed in explicit offline/local mode
+ * (IS_OFFLINE=true or local Cognito pool id), never in production.
+ */
 
-  if (isLocal) {
+let cachedVerifier: TokenVerifier | null = null;
+let cachedPoolId: string | null = null;
+
+export const getVerifier = (): TokenVerifier | null => {
+  const userPoolId = process.env.COGNITO_USER_POOL_ID?.trim();
+  const isLocal = process.env.IS_OFFLINE === "true" || userPoolId === "us-east-1_local";
+
+  if (isLocal || !userPoolId) {
     return null;
   }
 
-  return CognitoJwtVerifier.create({
-    userPoolId: userPoolId as string,
-    tokenUse: null, // Allow both 'access' (which carries OAuth scopes) and 'id' tokens
-    clientId: null, // Any client ID is accepted
-  });
+  if (!cachedVerifier || cachedPoolId !== userPoolId) {
+    cachedVerifier = createTokenVerifier({
+      userPoolId,
+      tokenUse: null,
+      clientId: null,
+    });
+    cachedPoolId = userPoolId;
+  }
+  return cachedVerifier;
 };
 
-export const handler = async (event: any) => {
-  console.log("wsAuthorizer Event: ", JSON.stringify(event));
+type AuthorizerEvent = {
+  queryStringParameters?: { token?: string; role?: string } | null;
+  headers?: Record<string, string | undefined> | null;
+  methodArn?: string;
+};
 
-  // The token could come from query string or Authorization header
-  let token = (event as any).queryStringParameters?.token;
-  if (!token && (event as any).headers?.Authorization) {
-    token = (event as any).headers.Authorization.replace(/^Bearer\s+/i, "");
-  }
+const generatePolicy = (
+  principalId: string,
+  effect: "Allow" | "Deny",
+  resource: string | undefined,
+  context: Record<string, string> = {},
+) => ({
+  principalId,
+  policyDocument: {
+    Version: "2012-10-17",
+    Statement: [
+      {
+        Action: "execute-api:Invoke",
+        Effect: effect,
+        Resource: resource,
+      },
+    ],
+  },
+  context,
+});
 
-  if (!token) {
-    return generatePolicy("user", "Deny", (event as any).methodArn);
+const extractScopes = (raw: unknown): string[] => {
+  if (Array.isArray(raw)) return raw.map(String).filter(Boolean);
+  if (typeof raw === "string") return raw.split(" ").filter(Boolean);
+  return [];
+};
+
+export const handler = async (event: AuthorizerEvent) => {
+  let token = event.queryStringParameters?.token;
+  if (!token && event.headers?.Authorization) {
+    token = event.headers.Authorization.replace(/^Bearer\s+/i, "");
   }
 
   const verifier = getVerifier();
 
   if (!verifier) {
-    // Mock local validation
+    // Explicit local/offline mock authorization only.
+    const isExplicitLocal =
+      process.env.IS_OFFLINE === "true" || process.env.COGNITO_USER_POOL_ID === "us-east-1_local";
+    if (!isExplicitLocal || !token) {
+      return generatePolicy("user", "Deny", event.methodArn);
+    }
+
     const customRole = normalizeRole(
-      (event as any).queryStringParameters?.role || (event as any).headers?.["x-user-role"],
+      event.queryStringParameters?.role || event.headers?.["x-user-role"],
     );
-
-    const isMod = customRole === "ADMIN" || customRole === "MODERATOR";
-    const role = isMod ? "MODERATOR" : "USER";
-
-    return generatePolicy("mock-user-id", "Allow", (event as any).methodArn, {
-      role,
+    const isMod = customRole === Role.ADMIN || customRole === Role.MODERATOR;
+    return generatePolicy("mock-user-id", "Allow", event.methodArn, {
+      role: isMod ? "MODERATOR" : "USER",
       sub: "mock-user-id",
       email: "mock@example.com",
       scopes: "jobnet/candidate jobnet/organization",
     });
   }
 
+  if (!token) {
+    return generatePolicy("user", "Deny", event.methodArn);
+  }
+
   try {
-    const payload = await verifier.verify(token);
-
-    // Scopes from OAuth 2.0 Access Token (represented as space-delimited string or array in 'scope' / 'scp')
-    const rawScope = ((payload as any).scope || (payload as any).scp || "") as string | string[];
-    const scopes: string[] = Array.isArray(rawScope)
-      ? rawScope
-      : typeof rawScope === "string"
-        ? rawScope.split(" ").filter(Boolean)
-        : [];
-
+    const payload: JwtPayload = await verifier.verify(token);
+    const scopes = extractScopes(payload.scope ?? payload.scp);
     const customRole = normalizeRole(payload["custom:role"] || payload["custom:tipoUsuario"]);
-
-    const rawGroups = payload["cognito:groups"] || (payload as any).groups || [];
-    const groups: string[] = Array.isArray(rawGroups)
-      ? rawGroups
-      : typeof rawGroups === "string"
-        ? [rawGroups]
+    const groups = Array.isArray(payload["cognito:groups"])
+      ? payload["cognito:groups"].map(String)
+      : typeof payload["cognito:groups"] === "string"
+        ? [payload["cognito:groups"]]
         : [];
 
-    const hasAdminGroup = groups.some((g: string) => g.toUpperCase() === "ADMIN");
-    const hasModGroup =
-      hasAdminGroup ||
-      groups.some(
-        (g: string) =>
-          g.toUpperCase() === "MODERATOR" ||
-          g.toUpperCase() === "MODERADOR" ||
-          g.toUpperCase().includes("MOD"),
-      );
+    const { isModerator } = resolveRoleFlags(customRole, groups, scopes);
+    const principalId = typeof payload.sub === "string" && payload.sub ? payload.sub : "user";
 
-    // Check scopes (e.g. 'jobnet/admin', 'jobnet/moderator', 'admin', 'moderator')
-    const hasAdminScope = scopes.some((s) => s.toLowerCase().includes("admin"));
-    const hasModScope = scopes.some(
-      (s) => s.toLowerCase().includes("moderator") || s.toLowerCase().includes("mod"),
-    );
-
-    const isMod =
-      customRole === "ADMIN" ||
-      customRole === "MODERATOR" ||
-      customRole === "MODERADOR" ||
-      hasAdminScope ||
-      hasModScope ||
-      hasModGroup;
-
-    const role = isMod ? "MODERATOR" : "USER";
-
-    return generatePolicy(payload.sub, "Allow", (event as any).methodArn, {
-      role,
-      sub: payload.sub,
-      email: (payload.email as string) || "",
+    return generatePolicy(principalId, "Allow", event.methodArn, {
+      role: isModerator ? "MODERATOR" : "USER",
+      sub: principalId,
+      email: typeof payload.email === "string" ? payload.email : "",
       scopes: scopes.join(" "),
     });
   } catch (err) {
-    console.error("Token verification failed: ", err);
-    return generatePolicy("user", "Deny", (event as any).methodArn);
+    console.error(
+      "Token verification failed in wsAuthorizer:",
+      err instanceof Error ? err.name : "UnknownError",
+    );
+    return generatePolicy("user", "Deny", event.methodArn);
   }
-};
-
-const generatePolicy = (
-  principalId: string,
-  effect: "Allow" | "Deny",
-  resource: string,
-  context?: Record<string, any>,
-) => {
-  return {
-    principalId,
-    policyDocument: {
-      Version: "2012-10-17",
-      Statement: [
-        {
-          Action: "execute-api:Invoke",
-          Effect: effect,
-          Resource: resource,
-        },
-      ],
-    },
-    context: context || {},
-  };
 };

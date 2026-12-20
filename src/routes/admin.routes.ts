@@ -1,7 +1,14 @@
 import { Router } from "express";
-import { adaptHandler } from "../middlewares/adapter";
-import { getAdminAnalytics, getTermsHistory, updateTermsAndBroadcast } from "../handlers/admin";
-import { getPushSubscribers, sendCustomPushNotification } from "../handlers/profile";
+import { adaptHandler } from "../infrastructure/express/lambda-adapter";
+import { getAdminAnalytics } from "../handlers/admin";
+import {
+  getTermsHistory,
+  updateTermsAndBroadcast,
+} from "../modules/admin/presentation/terms.controller";
+import {
+  getPushSubscribers,
+  sendCustomPushNotification,
+} from "../modules/notifications/presentation/notifications.controller";
 
 const router = Router();
 

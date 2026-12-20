@@ -34,7 +34,14 @@ vi.mock("../moderator/common", () => ({
   saveAuditLog: mockSaveAuditLog,
 }));
 
-import { getTermsVersion, getTermsHistory, updateTermsAndBroadcast, DEFAULT_TERMS } from "./terms";
+import {
+  getTermsVersion,
+  getTermsHistory,
+  updateTermsAndBroadcast,
+  syncPublishedTerms,
+  compareSemver,
+  DEFAULT_TERMS,
+} from "./terms";
 
 describe("Admin Terms & Conditions Handler", () => {
   beforeEach(() => {
@@ -147,6 +154,7 @@ describe("Admin Terms & Conditions Handler", () => {
     it("should update terms and broadcast in-app + web push notifications", async () => {
       mockDynamoSend.mockResolvedValueOnce({}); // Put CURRENT
       mockDynamoSend.mockResolvedValueOnce({}); // Put VERSION#...
+      mockDynamoSend.mockResolvedValueOnce({ Items: [{ PK: "USER#user-3" }] }); // Query GSI1 PROFILE
       mockSaveAuditLog.mockResolvedValueOnce({});
       mockGetAllPushSubscribers.mockResolvedValueOnce([{ userId: "user-1" }, { userId: "user-2" }]);
       mockCreateUserNotification.mockResolvedValue("notif-1");
@@ -154,7 +162,7 @@ describe("Admin Terms & Conditions Handler", () => {
       const event = {
         headers: { "x-user-role": "ADMIN", "x-user-id": "admin-1" },
         body: JSON.stringify({
-          version: "1.1.0",
+          version: "1.2.0",
           title: "Términos y Condiciones 2026",
           summary: "Actualización de cláusula de mediación y protección de datos.",
           effectiveDate: "2026-11-09",
@@ -167,10 +175,10 @@ describe("Admin Terms & Conditions Handler", () => {
 
       const body = JSON.parse(res.body);
       expect(body.success).toBe(true);
-      expect(body.version).toBe("1.1.0");
-      expect(body.notifiedCount).toBe(2);
+      expect(body.version).toBe("1.2.0");
+      expect(body.notifiedCount).toBe(3);
 
-      expect(mockCreateUserNotification).toHaveBeenCalledTimes(2);
+      expect(mockCreateUserNotification).toHaveBeenCalledTimes(3);
       expect(mockSaveAuditLog).toHaveBeenCalledWith(
         expect.objectContaining({
           action: "ACTUALIZACION_TERMINOS_Y_CONDICIONES",
@@ -216,6 +224,60 @@ describe("Admin Terms & Conditions Handler", () => {
       const res = await updateTermsAndBroadcast(event, {} as any, () => {});
       expect(res.statusCode).toBe(500);
       expect(JSON.parse(res.body).error).toBe("Dynamo write error");
+    });
+  });
+
+  describe("syncPublishedTerms & compareSemver", () => {
+    it("should compare semantic versions accurately", () => {
+      expect(compareSemver("1.1.0", "1.0.0")).toBe(1);
+      expect(compareSemver("1.0.0", "1.1.0")).toBe(-1);
+      expect(compareSemver("1.1.0", "1.1.0")).toBe(0);
+    });
+
+    it("should skip publishing when DynamoDB already has current or newer version", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: { PK: "CONFIG#TERMS", SK: "CURRENT", version: DEFAULT_TERMS.version },
+      });
+
+      const res = await syncPublishedTerms();
+      expect(res).toEqual({
+        synced: false,
+        alreadyUpToDate: true,
+        version: DEFAULT_TERMS.version,
+        notifiedCount: 0,
+      });
+      expect(mockCreateUserNotification).not.toHaveBeenCalled();
+    });
+
+    it("should auto-publish and notify all registered profiles + push subscribers when newer", async () => {
+      mockDynamoSend
+        .mockResolvedValueOnce({
+          Item: { PK: "CONFIG#TERMS", SK: "CURRENT", version: "1.0.0" },
+        })
+        .mockResolvedValueOnce({ Items: [{ version: "1.0.0" }] }) // VERSION history check
+        .mockResolvedValueOnce({}) // Put CURRENT
+        .mockResolvedValueOnce({}) // Put VERSION#...
+        .mockResolvedValueOnce({
+          Items: [{ PK: "USER#cand-1" }, { PK: "USER#org-1" }],
+        }); // Query GSI1 PROFILE
+      mockSaveAuditLog.mockResolvedValueOnce({});
+      mockGetAllPushSubscribers.mockResolvedValueOnce([{ userId: "cand-1" }, { userId: "cand-2" }]);
+      mockCreateUserNotification.mockResolvedValue("notif-auto");
+
+      const res = await syncPublishedTerms();
+      expect(res).toEqual({
+        synced: true,
+        alreadyUpToDate: false,
+        version: DEFAULT_TERMS.version,
+        notifiedCount: 3,
+      });
+      expect(mockCreateUserNotification).toHaveBeenCalledTimes(3);
+      expect(mockSaveAuditLog).toHaveBeenCalledWith(
+        expect.objectContaining({
+          executorId: "SYSTEM_AUTO_DEPLOY",
+          action: "ACTUALIZACION_TERMINOS_Y_CONDICIONES",
+        }),
+      );
     });
   });
 });

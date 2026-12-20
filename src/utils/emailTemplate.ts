@@ -12,6 +12,11 @@ export interface EmailHighlightBox {
   type?: "info" | "success" | "warning" | "danger";
 }
 
+export interface EmailCodeBox {
+  label?: string;
+  code: string;
+}
+
 export interface JobNetEmailOptions {
   title: string;
   preheader?: string;
@@ -19,6 +24,7 @@ export interface JobNetEmailOptions {
   badgeType?: "success" | "info" | "warning" | "danger" | "purple" | "gold";
   recipientName?: string;
   paragraphs: string[];
+  codeBox?: EmailCodeBox;
   details?: EmailDetailItem[];
   highlightBox?: EmailHighlightBox;
   cta?: {
@@ -78,6 +84,7 @@ export function buildJobNetHtmlEmail(options: JobNetEmailOptions): string {
     badgeType = "info",
     recipientName,
     paragraphs,
+    codeBox,
     details = [],
     highlightBox,
     cta,
@@ -93,6 +100,21 @@ export function buildJobNetHtmlEmail(options: JobNetEmailOptions): string {
         `<p class="jobnet-text-body" style="margin: 0 0 16px 0; color: #334155; font-size: 15px; line-height: 1.65; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">${p}</p>`,
     )
     .join("");
+
+  // Render verification / OTP code box if present
+  let renderedCodeBox = "";
+  if (codeBox?.code) {
+    renderedCodeBox = `
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin: 22px 0;">
+        <tr>
+          <td align="center" style="padding: 20px 16px; background-color: #f8fafc; background-image: linear-gradient(#f8fafc, #f8fafc); border: 1px dashed #93c5fd; border-radius: 12px;">
+            ${codeBox.label ? `<div style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; color: #64748b; margin-bottom: 10px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">${codeBox.label}</div>` : ""}
+            <div style="display: inline-block; padding: 10px 22px; background-color: #ffffff; border: 1px solid #dbeafe; border-radius: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 30px; font-weight: 800; letter-spacing: 6px; color: #1d4ed8;">${codeBox.code}</div>
+          </td>
+        </tr>
+      </table>
+    `;
+  }
 
   // Render details card if present
   let renderedDetails = "";
@@ -283,6 +305,9 @@ export function buildJobNetHtmlEmail(options: JobNetEmailOptions): string {
               <!-- Paragraphs -->
               ${renderedParagraphs}
 
+              <!-- Code Box -->
+              ${renderedCodeBox}
+
               <!-- Highlights / Callout -->
               ${renderedHighlight}
 
@@ -348,7 +373,7 @@ export function buildJobNetHtmlEmail(options: JobNetEmailOptions): string {
  * Genera el fallback de texto plano legible para clientes sin soporte HTML
  */
 export function buildJobNetTextEmail(options: JobNetEmailOptions): string {
-  const { title, recipientName, paragraphs, details = [], highlightBox, cta } = options;
+  const { title, recipientName, paragraphs, codeBox, details = [], highlightBox, cta } = options;
 
   let text = `========================================\n`;
   text += ` JOBNET - Plataforma Profesional de Empleo\n`;
@@ -362,6 +387,12 @@ export function buildJobNetTextEmail(options: JobNetEmailOptions): string {
 
   for (const p of paragraphs) {
     text += `${p}\n\n`;
+  }
+
+  if (codeBox?.code) {
+    text += `----------------------------------------\n`;
+    text += `${codeBox.label || "CÓDIGO"}: ${codeBox.code}\n`;
+    text += `----------------------------------------\n\n`;
   }
 
   if (highlightBox) {

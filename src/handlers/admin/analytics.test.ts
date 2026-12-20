@@ -67,6 +67,25 @@ describe("getAdminAnalytics handler (Panel de Analítica Avanzada [V2])", () => 
     expect(result.statusCode).toBe(403);
   });
 
+  it("should deny header-only admin access in production", async () => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+
+    try {
+      const event = createEvent("ADMIN");
+      const result: any = await getAdminAnalytics(event, {} as any, () => {});
+
+      expect(result.statusCode).toBe(403);
+      expect(mockDynamoSend).not.toHaveBeenCalled();
+    } finally {
+      if (previousNodeEnv === undefined) {
+        delete process.env.NODE_ENV;
+      } else {
+        process.env.NODE_ENV = previousNodeEnv;
+      }
+    }
+  });
+
   it("should allow access and return metrics when called by ADMIN", async () => {
     // 1. Vacancies Query result
     mockDynamoSend.mockResolvedValueOnce({
@@ -177,18 +196,99 @@ describe("getAdminAnalytics handler (Panel de Analítica Avanzada [V2])", () => 
     expect(body.data.selectedRegion).toBe("Toluca");
   });
 
-  it("should handle DynamoDB failures gracefully with fallback data", async () => {
+  it("should return an honest empty snapshot when DynamoDB fails", async () => {
     mockDynamoSend.mockRejectedValue(new Error("DynamoDB connection failed"));
 
     const event = createEvent("ADMIN");
     const result: any = await getAdminAnalytics(event, {} as any, () => {});
 
-    // Even if Dynamo fails, it catches and provides base analytics
     expect(result.statusCode).toBe(200);
     const body = JSON.parse(result.body);
     expect(body.success).toBe(true);
-    expect(body.data.topSkills.length).toBeGreaterThan(0);
+    expect(body.data.topSkills).toEqual([]);
+    expect(body.data.monthlyOrganizations).toHaveLength(12);
+    expect(body.data.monthlyOrganizations.every((month: any) => month.count === 0)).toBe(true);
+    expect(body.data.applicationRate.totalApplications).toBe(0);
+    expect(body.data.applicationRate.totalJobs).toBe(0);
+    expect(body.data.kpis.totalVacancies).toBe(0);
+    expect(body.data.kpis.totalOrganizations).toBe(0);
+    expect(body.data.kpis.verifiedOrganizations).toBe(0);
+    expect(body.data.kpis.totalApplications).toBe(0);
     expect(Array.isArray(body.data.anomalies)).toBe(true);
+    expect(body.warnings.length).toBeGreaterThan(0);
+  });
+
+  it("should not apply artificial minimums when the database is empty", async () => {
+    mockDynamoSend.mockResolvedValueOnce({ Items: [] }); // Vacancies
+    mockDynamoSend.mockResolvedValueOnce({ Items: [] }); // Orgs
+    mockDynamoSend.mockResolvedValueOnce({ Items: [] }); // Apps
+    mockDynamoSend.mockResolvedValueOnce({ Items: [] }); // Incidents
+
+    const event = createEvent("ADMIN");
+    const result: any = await getAdminAnalytics(event, {} as any, () => {});
+    const body = JSON.parse(result.body);
+
+    expect(body.data.topSkills).toEqual([]);
+    expect(body.data.kpis).toMatchObject({
+      totalVacancies: 0,
+      totalOrganizations: 0,
+      verifiedOrganizations: 0,
+      totalApplications: 0,
+      averageApplicationsPerJob: 0,
+      topSkillName: "Sin datos",
+      topSkillCount: 0,
+      monthlyGrowthRate: "0%",
+    });
+    expect(body.data.applicationRate.byModality).toEqual({
+      Remoto: 0,
+      Híbrido: 0,
+      Presencial: 0,
+    });
+    expect(body.warnings).toEqual([]);
+  });
+
+  it("should count each application once and derive metrics from real data", async () => {
+    mockDynamoSend.mockResolvedValueOnce({
+      Items: [
+        {
+          PK: "VACANCY#v1",
+          estado: "Activa",
+          modalidad: "Remoto",
+          municipio: "Toluca",
+          habilidadesRequeridas: ["Vue.js"],
+          fechaCreacion: new Date().toISOString(),
+        },
+      ],
+    });
+    mockDynamoSend.mockResolvedValueOnce({ Items: [] }); // Orgs
+    mockDynamoSend.mockResolvedValueOnce({
+      Items: [
+        { PK: "JOB#v1", SK: "APP#c1" },
+        { PK: "JOB#v1", SK: "APP#c2" },
+        { PK: "USER#c1", SK: "APP#v1" }, // Candidate-side copy must be ignored
+      ],
+    });
+    mockDynamoSend.mockResolvedValueOnce({ Items: [] }); // Incidents
+
+    const event = createEvent("ADMIN");
+    const result: any = await getAdminAnalytics(event, {} as any, () => {});
+    const body = JSON.parse(result.body);
+
+    expect(body.data.kpis.totalVacancies).toBe(1);
+    expect(body.data.kpis.totalApplications).toBe(2);
+    expect(body.data.kpis.averageApplicationsPerJob).toBe(2);
+    expect(body.data.applicationRate.byModality).toEqual({
+      Remoto: 2,
+      Híbrido: 0,
+      Presencial: 0,
+    });
+    expect(body.data.applicationRate.distribution[0]).toMatchObject({
+      range: "0 a 4 postulaciones",
+      count: 1,
+      percentage: 100,
+    });
+    expect(body.data.topSkills).toHaveLength(1);
+    expect(body.data.topSkills[0].name).toBe("Vue.js");
   });
 
   it("should detect anomalous concurrency of > 10 vacancies in < 1h", async () => {

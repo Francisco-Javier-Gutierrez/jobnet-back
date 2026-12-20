@@ -48,11 +48,13 @@ vi.mock("@aws-sdk/lib-dynamodb", () => ({
 import {
   getJobApplicants,
   getMyApplications,
-  updateApplicationStatus,
   getJobAiRanking,
-  rankJobApplicantsWithAi,
   getUserAiCooldown,
-} from "./management";
+} from "../../modules/applications/presentation/application-query.controller";
+import {
+  updateApplicationStatus,
+  rankJobApplicantsWithAi,
+} from "../../modules/applications/presentation/application-command.controller";
 
 describe("applications management handlers", () => {
   beforeEach(() => {
@@ -803,6 +805,141 @@ describe("applications management handlers", () => {
         () => {},
       );
       expect(jobCooldownRes.statusCode).toBe(200);
+    });
+  });
+
+  describe("authorization hardening (F0 security hotfix)", () => {
+    it("getJobApplicants rejects unauthenticated callers in production (401)", async () => {
+      const prev = process.env.NODE_ENV;
+      process.env.NODE_ENV = "production";
+      try {
+        const res = await getJobApplicants(
+          { pathParameters: { id: "job-1" } } as any,
+          {} as any,
+          () => {},
+        );
+        expect(res.statusCode).toBe(401);
+        expect(mockDynamoSend).not.toHaveBeenCalled();
+      } finally {
+        process.env.NODE_ENV = prev;
+      }
+    });
+
+    it("getJobApplicants rejects a non-owner organization (403) and allows the owner (200)", async () => {
+      mockDynamoSend.mockResolvedValueOnce({ Item: { empresaUuid: "other-org" } });
+      const denied = await getJobApplicants(
+        {
+          pathParameters: { id: "job-1" },
+          headers: { "x-user-id": "org-1", "x-user-role": "ORGANIZACION" },
+        } as any,
+        {} as any,
+        () => {},
+      );
+      expect(denied.statusCode).toBe(403);
+
+      mockDynamoSend.mockReset();
+      mockDynamoSend.mockResolvedValueOnce({ Item: { empresaUuid: "org-1" } });
+      mockDynamoSend.mockResolvedValueOnce({ Items: [{ candidateId: "cand-1", jobId: "job-1" }] });
+      const allowed = await getJobApplicants(
+        {
+          pathParameters: { id: "job-1" },
+          headers: { "x-user-id": "org-1", "x-user-role": "ORGANIZACION" },
+        } as any,
+        {} as any,
+        () => {},
+      );
+      expect(allowed.statusCode).toBe(200);
+    });
+
+    it("getJobApplicants rejects candidates (403) and allows moderators without ownership lookup", async () => {
+      const candidate = await getJobApplicants(
+        {
+          pathParameters: { id: "job-1" },
+          headers: { "x-user-id": "cand-1", "x-user-role": "CANDIDATO" },
+        } as any,
+        {} as any,
+        () => {},
+      );
+      expect(candidate.statusCode).toBe(403);
+
+      mockDynamoSend.mockResolvedValueOnce({ Items: [] });
+      const mod = await getJobApplicants(
+        {
+          pathParameters: { id: "job-1" },
+          headers: { "x-user-id": "mod-1", "x-user-role": "MODERATOR" },
+        } as any,
+        {} as any,
+        () => {},
+      );
+      expect(mod.statusCode).toBe(200);
+    });
+
+    it("updateApplicationStatus rejects unauthenticated callers in production (401)", async () => {
+      const prev = process.env.NODE_ENV;
+      process.env.NODE_ENV = "production";
+      try {
+        const res = await updateApplicationStatus(
+          {
+            pathParameters: { jobId: "job-1", candidateId: "cand-1" },
+            body: JSON.stringify({ status: "RECHAZADO" }),
+          } as any,
+          {} as any,
+          () => {},
+        );
+        expect(res.statusCode).toBe(401);
+        expect(mockDynamoSend).not.toHaveBeenCalled();
+      } finally {
+        process.env.NODE_ENV = prev;
+      }
+    });
+
+    it("updateApplicationStatus rejects a non-owner organization (403)", async () => {
+      mockDynamoSend.mockResolvedValueOnce({ Item: { empresaUuid: "other-org" } });
+      const res = await updateApplicationStatus(
+        {
+          pathParameters: { jobId: "job-1", candidateId: "cand-1" },
+          headers: { "x-user-id": "org-1", "x-user-role": "ORGANIZACION" },
+          body: JSON.stringify({ status: "RECHAZADO" }),
+        } as any,
+        {} as any,
+        () => {},
+      );
+      expect(res.statusCode).toBe(403);
+    });
+
+    it("updateApplicationStatus allows the owning organization and updates status (200)", async () => {
+      mockDynamoSend.mockResolvedValueOnce({ Item: { empresaUuid: "org-1" } }); // vacancy authz
+      mockDynamoSend.mockResolvedValueOnce({ Item: { status: "PENDIENTE" } }); // application
+      mockDynamoSend.mockResolvedValueOnce({}); // update employer view
+      mockDynamoSend.mockResolvedValueOnce({}); // update candidate view
+      mockDynamoSend.mockResolvedValueOnce({ Item: { email: "cand@test.com" } }); // candidate profile
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: { titulo: "Senior Developer", company: "Meta" },
+      }); // vacancy detail
+      mockDynamoSend.mockResolvedValueOnce({}); // notification Put
+
+      const res = await updateApplicationStatus(
+        {
+          pathParameters: { jobId: "job-1", candidateId: "cand-1" },
+          headers: { "x-user-id": "org-1", "x-user-role": "ORGANIZACION" },
+          body: JSON.stringify({ status: "RECHAZADO", motivoRechazo: "Perfil no compatible" }),
+        } as any,
+        {} as any,
+        () => {},
+      );
+      expect(res.statusCode).toBe(200);
+    });
+
+    it("updateApplicationStatus returns 400 for malformed JSON instead of throwing 500", async () => {
+      const res = await updateApplicationStatus(
+        {
+          pathParameters: { jobId: "job-1", candidateId: "cand-1" },
+          body: "{invalid-json",
+        } as any,
+        {} as any,
+        () => {},
+      );
+      expect(res.statusCode).toBe(400);
     });
   });
 });

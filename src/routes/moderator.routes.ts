@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { adaptHandler } from "../middlewares/adapter";
+import { adaptHandler } from "../infrastructure/express/lambda-adapter";
 import {
   getAuditLogs,
   getBlockedDomains,
@@ -11,8 +11,6 @@ import {
   confirmSuspension,
   toggleUserBlock,
   getSuspensionStatus,
-  getAppeals,
-  joinAppeal,
   getIncidents,
   createIncident,
   resolveIncident,
@@ -23,7 +21,14 @@ import {
   createSkillSuggestion,
   resolveSkillSuggestion,
 } from "../handlers/moderator";
-import { getAppealMessages, sendAppealMessageHttp } from "../handlers/wsHandlers";
+import {
+  getAppealMessages,
+  sendAppealMessageHttp,
+} from "../modules/messaging/presentation/appeal-http.controller";
+import {
+  getAppeals,
+  joinAppeal,
+} from "../modules/moderation/presentation/appeals-admin.controller";
 
 const router = Router();
 

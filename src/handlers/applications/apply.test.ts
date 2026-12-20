@@ -45,7 +45,7 @@ vi.mock("@aws-sdk/lib-dynamodb", () => ({
   },
 }));
 
-import { applyToJob } from "./apply";
+import { applyToJob } from "../../modules/applications/presentation/application-apply.controller";
 
 describe("applications apply handler", () => {
   beforeEach(() => {
@@ -454,5 +454,24 @@ describe("applications apply handler", () => {
       () => {},
     );
     expect(res.statusCode).toBe(500);
+  });
+
+  it("should reject unauthenticated applications in production (401) and ignore spoofed body.candidateId", async () => {
+    const prev = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      const res = await applyToJob(
+        {
+          pathParameters: { id: "job-1" },
+          body: JSON.stringify({ candidateId: "victim-candidate" }),
+        } as any,
+        {} as any,
+        () => {},
+      );
+      expect(res.statusCode).toBe(401);
+      expect(mockDynamoSend).not.toHaveBeenCalled();
+    } finally {
+      process.env.NODE_ENV = prev;
+    }
   });
 });

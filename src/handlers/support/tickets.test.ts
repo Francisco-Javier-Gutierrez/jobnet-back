@@ -1,24 +1,45 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import {
-  createSupportTicket,
-  getMySupportTickets,
-  getAllSupportTickets,
-  getSupportTicketMessages,
-  sendSupportTicketMessage,
-  claimSupportTicket,
-  resolveSupportTicket,
-} from "./tickets";
 
-vi.mock("../moderator/common", () => {
-  return {
-    docClient: {
-      send: vi.fn(),
-    },
-    tableName: "jobnet-jobs-test",
-    headers: { "Content-Type": "application/json" },
-    broadcastSupportEvent: vi.fn().mockResolvedValue(undefined),
-  };
-});
+const { mockDynamoSend, mockApiGwSend } = vi.hoisted(() => ({
+  mockDynamoSend: vi.fn(),
+  mockApiGwSend: vi.fn().mockResolvedValue({}),
+}));
+
+vi.mock("@aws-sdk/client-dynamodb", () => ({
+  DynamoDBClient: class {},
+}));
+
+vi.mock("@aws-sdk/lib-dynamodb", () => ({
+  DynamoDBDocumentClient: {
+    from: () => ({
+      send: mockDynamoSend,
+    }),
+  },
+  GetCommand: class {
+    constructor(public params: any) {}
+  },
+  PutCommand: class {
+    constructor(public params: any) {}
+  },
+  UpdateCommand: class {
+    constructor(public params: any) {}
+  },
+  DeleteCommand: class {
+    constructor(public params: any) {}
+  },
+  QueryCommand: class {
+    constructor(public params: any) {}
+  },
+}));
+
+vi.mock("@aws-sdk/client-apigatewaymanagementapi", () => ({
+  ApiGatewayManagementApiClient: class {
+    send = mockApiGwSend;
+  },
+  PostToConnectionCommand: class {
+    constructor(public params: any) {}
+  },
+}));
 
 vi.mock("../../utils/moderatorNotifier", () => {
   return {
@@ -32,9 +53,19 @@ vi.mock("../../utils/webPushService", () => {
   };
 });
 
-import { docClient } from "../moderator/common";
+import {
+  createSupportTicket,
+  getMySupportTickets,
+  getAllSupportTickets,
+  sendSupportTicketMessage,
+  claimSupportTicket,
+  blockSupportTicket,
+  resolveSupportTicket,
+} from "./tickets";
 import { notifyAllModerators } from "../../utils/moderatorNotifier";
 import { sendPushToUser } from "../../utils/webPushService";
+
+const docClient = { send: mockDynamoSend };
 
 describe("Support Tickets & Problem Reporting System", () => {
   beforeEach(() => {
@@ -323,6 +354,147 @@ describe("Support Tickets & Problem Reporting System", () => {
       const res = (await resolveSupportTicket(event, {} as any, () => {})) as any;
       expect(res.statusCode).toBe(200);
       expect(sendPushToUser).toHaveBeenCalledWith("user-456", expect.anything());
+    });
+
+    it("should reject messages with 403 when ticket status is RESUELTO (solo lectura)", async () => {
+      (docClient.send as any).mockResolvedValueOnce({
+        Item: {
+          ticketId: "t-closed",
+          userId: "cand-777",
+          subject: "Caso cerrado",
+          status: "RESUELTO",
+          assignedModeratorId: "mod-1",
+        },
+      });
+
+      const event: any = {
+        pathParameters: { ticketId: "t-closed" },
+        headers: {
+          "x-user-id": "cand-777",
+          "x-user-role": "CANDIDATO",
+        },
+        body: JSON.stringify({ text: "Intentando responder en ticket resuelto" }),
+      };
+
+      const res = (await sendSupportTicketMessage(event, {} as any, () => {})) as any;
+      expect(res.statusCode).toBe(403);
+      expect(JSON.parse(res.body).error).toContain("solo lectura");
+    });
+
+    it("should reject messages with 403 when ticket chatBlocked is true", async () => {
+      (docClient.send as any).mockResolvedValueOnce({
+        Item: {
+          ticketId: "t-blocked",
+          userId: "org-888",
+          subject: "Ticket bloqueado",
+          status: "EN_ATENCION",
+          chatBlocked: true,
+          assignedModeratorId: "mod-1",
+        },
+      });
+
+      const event: any = {
+        pathParameters: { ticketId: "t-blocked" },
+        headers: {
+          "x-user-id": "org-888",
+          "x-user-role": "ORGANIZACION",
+        },
+        body: JSON.stringify({ text: "Intentando enviar mensaje tras bloqueo" }),
+      };
+
+      const res = (await sendSupportTicketMessage(event, {} as any, () => {})) as any;
+      expect(res.statusCode).toBe(403);
+      const data = JSON.parse(res.body);
+      expect(data.chatBlocked).toBe(true);
+      expect(data.error).toContain("bloqueada por moderación");
+    });
+
+    it("should allow moderator to block and unblock support chat conversation", async () => {
+      (docClient.send as any)
+        .mockResolvedValueOnce({
+          Item: {
+            ticketId: "t-300",
+            userId: "user-999",
+            subject: "Aclaración",
+            status: "EN_ATENCION",
+            assignedModeratorId: "mod-1",
+            assignedModeratorName: "Mod Uno",
+          },
+        })
+        .mockResolvedValue({});
+
+      const blockEvent: any = {
+        pathParameters: { ticketId: "t-300" },
+        headers: {
+          "x-user-id": "mod-1",
+          "x-user-role": "MODERATOR",
+          "x-user-name": "Mod Uno",
+        },
+        body: JSON.stringify({ blocked: true, reason: "Spam repetitivo" }),
+      };
+
+      const blockRes = (await blockSupportTicket(blockEvent, {} as any, () => {})) as any;
+      expect(blockRes.statusCode).toBe(200);
+      const blockData = JSON.parse(blockRes.body);
+      expect(blockData.chatBlocked).toBe(true);
+      expect(blockData.blockedReason).toBe("Spam repetitivo");
+      expect(blockData.systemMessage.text).toContain("[Chat Bloqueado]");
+
+      (docClient.send as any)
+        .mockResolvedValueOnce({
+          Item: {
+            ticketId: "t-300",
+            userId: "user-999",
+            subject: "Aclaración",
+            status: "EN_ATENCION",
+            chatBlocked: true,
+            assignedModeratorId: "mod-1",
+            assignedModeratorName: "Mod Uno",
+          },
+        })
+        .mockResolvedValue({});
+
+      const unblockEvent: any = {
+        pathParameters: { ticketId: "t-300" },
+        headers: {
+          "x-user-id": "mod-1",
+          "x-user-role": "MODERATOR",
+          "x-user-name": "Mod Uno",
+        },
+        body: JSON.stringify({ blocked: false }),
+      };
+
+      const unblockRes = (await blockSupportTicket(unblockEvent, {} as any, () => {})) as any;
+      expect(unblockRes.statusCode).toBe(200);
+      const unblockData = JSON.parse(unblockRes.body);
+      expect(unblockData.chatBlocked).toBe(false);
+      expect(unblockData.systemMessage.text).toContain("[Chat Desbloqueado]");
+    });
+
+    it("should reject blocking ticket by non-moderator or rival moderator", async () => {
+      const candEvent: any = {
+        pathParameters: { ticketId: "t-300" },
+        headers: { "x-user-id": "cand-1", "x-user-role": "CANDIDATO" },
+        body: JSON.stringify({ blocked: true }),
+      };
+      const candRes = (await blockSupportTicket(candEvent, {} as any, () => {})) as any;
+      expect(candRes.statusCode).toBe(403);
+
+      (docClient.send as any).mockResolvedValueOnce({
+        Item: {
+          ticketId: "t-300",
+          status: "EN_ATENCION",
+          assignedModeratorId: "mod-alpha",
+          assignedModeratorName: "Mod Alpha",
+        },
+      });
+      const rivalEvent: any = {
+        pathParameters: { ticketId: "t-300" },
+        headers: { "x-user-id": "mod-beta", "x-user-role": "MODERATOR" },
+        body: JSON.stringify({ blocked: true }),
+      };
+      const rivalRes = (await blockSupportTicket(rivalEvent, {} as any, () => {})) as any;
+      expect(rivalRes.statusCode).toBe(403);
     });
   });
 });

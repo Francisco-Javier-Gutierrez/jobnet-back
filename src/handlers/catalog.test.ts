@@ -92,7 +92,15 @@ describe("catalog handler", () => {
 
     it("should return 400 if item already exists as duplicate", async () => {
       mockDynamoSend.mockResolvedValueOnce({
-        Items: [{ PK: "CATALOG#1" }],
+        Items: [
+          {
+            PK: "CATALOG#1",
+            SK: "CATALOG",
+            name: "React",
+            valName: "react",
+            category: "Habilidad",
+          },
+        ],
       });
 
       const event = {
@@ -203,7 +211,9 @@ describe("catalog handler", () => {
         },
       });
       mockDynamoSend.mockResolvedValueOnce({
-        Items: [{ PK: "CATALOG#2" }], // duplicate exists with other PK
+        Items: [
+          { PK: "CATALOG#2", SK: "CATALOG", name: "Vue", valName: "vue", category: "Habilidad" },
+        ], // duplicate exists with other PK
       });
 
       const event = {

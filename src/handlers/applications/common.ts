@@ -1,34 +1,17 @@
-import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
-import { SESClient } from "@aws-sdk/client-ses";
+import { getEnv } from "../../config/env";
+import { getDocumentClient } from "../../infrastructure/aws/dynamo.client";
+import { getSesClient } from "../../infrastructure/aws/ses.client";
+import { buildCorsHeaders } from "../../shared/http/cors";
 
-export const isOffline = process.env.IS_OFFLINE === "true";
+const env = getEnv();
 
-export const dbClient = isOffline
-  ? new DynamoDBClient({
-      endpoint: "http://localhost:8000",
-      region: "localhost",
-      credentials: {
-        accessKeyId: "local",
-        secretAccessKey: "local",
-      },
-    })
-  : new DynamoDBClient({});
+export const isOffline = env.isOffline;
 
-export const docClient = DynamoDBDocumentClient.from(dbClient);
+export const docClient = getDocumentClient();
 
-export const sesClient = isOffline
-  ? new SESClient({
-      endpoint: "http://localhost:4565",
-      region: "localhost",
-      credentials: {
-        accessKeyId: "local",
-        secretAccessKey: "local",
-      },
-    })
-  : new SESClient({});
+export const sesClient = getSesClient();
 
-export const tableName = process.env.DYNAMODB_TABLE || "jobnet-jobs-prod";
+export const tableName = env.dynamodbTable;
 
 export const VALID_STATUSES = [
   "PENDIENTE",
@@ -38,8 +21,4 @@ export const VALID_STATUSES = [
   "CONTRATADO",
 ];
 
-export const headers = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Credentials": true,
-  "Content-Type": "application/json",
-};
+export const headers = buildCorsHeaders();

@@ -1,3 +1,4 @@
 export * from "./common";
-export * from "./apply";
-export * from "./management";
+export * from "../../modules/applications/presentation/application-apply.controller";
+export * from "../../modules/applications/presentation/application-query.controller";
+export * from "../../modules/applications/presentation/application-command.controller";

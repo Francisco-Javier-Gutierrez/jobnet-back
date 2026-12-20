@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { moderateTextWithAi, moderateImageWithAi, moderateDocumentWithAi } from "./aiModeration";
-import { getAiProvider, getAiModel, getAiApiKey, getAiApiUrl } from "./aiConfig";
+import { getAiProvider, getAiModel, getAiApiKey } from "./aiConfig";
 
 describe("AI Multimodal Moderation Service (JobNet)", () => {
   const originalEnv = process.env;
