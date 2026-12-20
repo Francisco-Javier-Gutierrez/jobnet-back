@@ -101,6 +101,7 @@ if ($FullTerraform) {
     if ($envDict.ContainsKey("VAPID_PUBLIC_KEY")) { $env:TF_VAR_vapid_public_key = $envDict["VAPID_PUBLIC_KEY"] }
     if ($envDict.ContainsKey("VAPID_PRIVATE_KEY")) { $env:TF_VAR_vapid_private_key = $envDict["VAPID_PRIVATE_KEY"] }
     if ($envDict.ContainsKey("VAPID_SUBJECT")) { $env:TF_VAR_vapid_subject = $envDict["VAPID_SUBJECT"] }
+    if ($envDict.ContainsKey("GOOGLE_CLIENT_ID")) { $env:TF_VAR_google_client_id = $envDict["GOOGLE_CLIENT_ID"] }
     if ($envDict.ContainsKey("GOOGLE_CLIENT_SECRET")) { $env:TF_VAR_google_client_secret = $envDict["GOOGLE_CLIENT_SECRET"] }
     if ($envDict.ContainsKey("APP_BASE_URL")) { $env:TF_VAR_app_base_url = $envDict["APP_BASE_URL"] }
     if ($envDict.ContainsKey("SES_FROM_EMAIL")) { $env:TF_VAR_ses_from_email = $envDict["SES_FROM_EMAIL"] }
