@@ -8,6 +8,7 @@ export interface JwtPayload {
   "cognito:groups"?: string | string[];
   "custom:role"?: string;
   "custom:tipoUsuario"?: string;
+  "custom:groups"?: string | string[];
   [claim: string]: unknown;
 }
 

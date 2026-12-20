@@ -33,8 +33,10 @@ const wsJson = (statusCode: number, payload: unknown): WsResponse => ({
 
 export async function sendMessage(event: WsEvent): Promise<WsResponse> {
   const connectionId = event.requestContext?.connectionId;
-  const senderId = event.requestContext?.authorizer?.principalId || "anonymous";
-  const senderRole = str(event.requestContext?.authorizer?.role).toUpperCase();
+  const authorizer = event.requestContext?.authorizer;
+  const senderId =
+    authorizer?.principalId || authorizer?.lambda?.principalId || authorizer?.sub || "anonymous";
+  const senderRole = str(authorizer?.role).toUpperCase();
 
   try {
     const parsed = parseJsonBody<WsMessageBody>(event.body);
