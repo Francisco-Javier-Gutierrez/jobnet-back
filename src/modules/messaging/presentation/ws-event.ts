@@ -7,7 +7,10 @@ export interface WsEvent {
     domainName?: string;
     authorizer?: {
       principalId?: string;
+      sub?: string;
       role?: string;
+      email?: string;
+      scopes?: string;
       lambda?: { principalId?: string };
     } | null;
   };

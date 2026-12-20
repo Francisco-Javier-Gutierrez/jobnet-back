@@ -12,6 +12,18 @@ const asRecord = (value: unknown): UnknownRecord => (isRecord(value) ? value : {
 
 const getString = (value: unknown): string => (typeof value === "string" ? value : "");
 
+const getHeaderValue = (headers: UnknownRecord, ...names: string[]): string => {
+  const wanted = new Set(names.map((name) => name.toLowerCase()));
+  for (const [key, value] of Object.entries(headers)) {
+    if (wanted.has(key.toLowerCase())) {
+      const normalized = Array.isArray(value) ? value[0] : value;
+      const text = getString(normalized);
+      if (text.trim()) return text.trim();
+    }
+  }
+  return "";
+};
+
 const getGroups = (raw: unknown): string[] =>
   Array.isArray(raw) ? raw.map(String) : typeof raw === "string" ? [raw] : [];
 
@@ -97,7 +109,10 @@ export async function resolveAuthContext(
     const sub = getString(jwtClaims?.sub) || principalId || "";
     const email = getString(jwtClaims?.email);
     const rawRole = normalizeRole(
-      jwtClaims?.["custom:role"] || jwtClaims?.["custom:tipoUsuario"] || authorizer.role,
+      jwtClaims?.["custom:role"] ||
+        jwtClaims?.["custom:tipoUsuario"] ||
+        jwtClaims?.["custom:groups"] ||
+        authorizer.role,
     );
     const groups = getGroups(jwtClaims?.["cognito:groups"] ?? authorizer.groups);
     const scopes = getScopes(authorizer.scopes ?? jwtClaims?.scope ?? jwtClaims?.scp);
@@ -115,16 +130,18 @@ export async function resolveAuthContext(
   }
 
   const headers = asRecord(event.headers);
-  const authHeader = getString(headers.Authorization) || getString(headers.authorization);
+  const authHeader = getHeaderValue(headers, "authorization");
 
   // 2. Bearer token verification
   if (authHeader && authHeader.toLowerCase().startsWith("bearer ") && options.verifyToken) {
-    const token = authHeader.replace(/^Bearer\s+/i, "");
+    const token = authHeader.replace(/^Bearer\s+/i, "").trim();
     const payload = await options.verifyToken(token);
     if (payload) {
       const sub = getString(payload.sub);
       const email = getString(payload.email);
-      const rawRole = normalizeRole(payload["custom:role"] || payload["custom:tipoUsuario"]);
+      const rawRole = normalizeRole(
+        payload["custom:role"] || payload["custom:tipoUsuario"] || payload["custom:groups"],
+      );
       const groups = getGroups(payload["cognito:groups"]);
       const scopes = getScopes(payload.scope ?? payload.scp);
       const { isAdmin, isModerator } = resolveRoleFlags(rawRole, groups, scopes);
@@ -143,26 +160,14 @@ export async function resolveAuthContext(
 
   // 3. Header-based identity fallback: ONLY for local offline development and tests.
   if (options.allowHeaderAuth) {
-    const headerUserId =
-      getString(headers["x-user-id"]) ||
-      getString(headers["X-User-Id"]) ||
-      getString(headers["x-userid"]) ||
-      getString(headers["X-UserId"]);
-    const headerUserRole = normalizeRole(
-      headers["x-user-role"] ||
-        headers["X-User-Role"] ||
-        headers["x-user-type"] ||
-        headers["X-User-Type"],
-    );
+    const headerUserId = getHeaderValue(headers, "x-user-id", "x-userid");
+    const headerUserRole = normalizeRole(getHeaderValue(headers, "x-user-role", "x-user-type"));
 
     if (headerUserId || headerUserRole) {
       const { isAdmin, isModerator } = resolveRoleFlags(headerUserRole, []);
       return {
         userId: headerUserId || "authenticated-user",
-        email:
-          getString(headers["x-user-email"]) ||
-          getString(headers["X-User-Email"]) ||
-          "user@jobnet.com",
+        email: getHeaderValue(headers, "x-user-email") || "user@jobnet.com",
         role: headerUserRole || (isAdmin ? Role.ADMIN : isModerator ? Role.MODERATOR : ""),
         isAdmin,
         isModerator,

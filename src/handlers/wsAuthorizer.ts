@@ -23,7 +23,7 @@ export const getVerifier = (): TokenVerifier | null => {
     cachedVerifier = createTokenVerifier({
       userPoolId,
       tokenUse: null,
-      clientId: null,
+      clientId: process.env.COGNITO_CLIENT_ID?.trim() || null,
     });
     cachedPoolId = userPoolId;
   }
@@ -63,9 +63,15 @@ const extractScopes = (raw: unknown): string[] => {
 };
 
 export const handler = async (event: AuthorizerEvent) => {
-  let token = event.queryStringParameters?.token;
-  if (!token && event.headers?.Authorization) {
-    token = event.headers.Authorization.replace(/^Bearer\s+/i, "");
+  let token = event.queryStringParameters?.token?.trim();
+  if (!token) {
+    const authEntry = Object.entries(event.headers ?? {}).find(
+      ([key]) => key.toLowerCase() === "authorization",
+    );
+    const authHeader = authEntry?.[1];
+    if (typeof authHeader === "string") {
+      token = authHeader.replace(/^Bearer\s+/i, "").trim();
+    }
   }
 
   const verifier = getVerifier();
@@ -83,6 +89,7 @@ export const handler = async (event: AuthorizerEvent) => {
     );
     const isMod = customRole === Role.ADMIN || customRole === Role.MODERATOR;
     return generatePolicy("mock-user-id", "Allow", event.methodArn, {
+      principalId: "mock-user-id",
       role: isMod ? "MODERATOR" : "USER",
       sub: "mock-user-id",
       email: "mock@example.com",
@@ -97,7 +104,9 @@ export const handler = async (event: AuthorizerEvent) => {
   try {
     const payload: JwtPayload = await verifier.verify(token);
     const scopes = extractScopes(payload.scope ?? payload.scp);
-    const customRole = normalizeRole(payload["custom:role"] || payload["custom:tipoUsuario"]);
+    const customRole = normalizeRole(
+      payload["custom:role"] || payload["custom:tipoUsuario"] || payload["custom:groups"],
+    );
     const groups = Array.isArray(payload["cognito:groups"])
       ? payload["cognito:groups"].map(String)
       : typeof payload["cognito:groups"] === "string"
@@ -108,6 +117,7 @@ export const handler = async (event: AuthorizerEvent) => {
     const principalId = typeof payload.sub === "string" && payload.sub ? payload.sub : "user";
 
     return generatePolicy(principalId, "Allow", event.methodArn, {
+      principalId,
       role: isModerator ? "MODERATOR" : "USER",
       sub: principalId,
       email: typeof payload.email === "string" ? payload.email : "",

@@ -11,8 +11,10 @@ const errorMessage = (error: unknown): string =>
 
 export const handleConnect = async (wsEvent: WsEvent) => {
   const connectionId = wsEvent.requestContext?.connectionId || "";
-  const userId = wsEvent.requestContext?.authorizer?.principalId || "anonymous";
-  const role = String(wsEvent.requestContext?.authorizer?.role || "").toUpperCase();
+  const authorizer = wsEvent.requestContext?.authorizer;
+  const userId =
+    authorizer?.principalId || authorizer?.lambda?.principalId || authorizer?.sub || "anonymous";
+  const role = String(authorizer?.role || "").toUpperCase();
   const isModerator = role === "MODERATOR" || role === "MODERADOR" || role === "ADMIN";
 
   try {
