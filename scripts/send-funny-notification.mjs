@@ -10,11 +10,14 @@ if (!fs.existsSync(subPath)) {
 
 const subscription = JSON.parse(fs.readFileSync(subPath, "utf-8"));
 
-const publicKey =
-  process.env.VAPID_PUBLIC_KEY ||
-  "BOIrktuQCHHiOWcKICA7YEwdKJf8WNYCmBS_PI338wnaB9VqXPQfCRwTN5NLYokujXBp5pdD83av6DACG2rAYok";
-const privateKey = process.env.VAPID_PRIVATE_KEY || "oJXO_P5wuj45JaC8taPC1E3pPR8Hu1zi_kAiv5yAaNg";
+const publicKey = process.env.VAPID_PUBLIC_KEY;
+const privateKey = process.env.VAPID_PRIVATE_KEY;
 const subject = process.env.VAPID_SUBJECT || "mailto:contacto@franciscojgh.com";
+
+if (!publicKey || !privateKey) {
+  console.error("Faltan VAPID_PUBLIC_KEY y/o VAPID_PRIVATE_KEY en el entorno.");
+  process.exit(1);
+}
 
 webpush.setVapidDetails(subject, publicKey, privateKey);
 

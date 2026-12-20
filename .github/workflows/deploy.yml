@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 jobs:
   deploy:
@@ -73,6 +74,7 @@ jobs:
           TF_VAR_vapid_public_key: ${{ secrets.VAPID_PUBLIC_KEY }}
           TF_VAR_vapid_private_key: ${{ secrets.VAPID_PRIVATE_KEY }}
           TF_VAR_vapid_subject: ${{ secrets.VAPID_SUBJECT }}
+          TF_VAR_google_client_id: ${{ secrets.GOOGLE_CLIENT_ID }}
           TF_VAR_google_client_secret: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           TF_VAR_deepseek_api_url: ${{ vars.DEEPSEEK_API_URL || 'https://api.deepseek.com/chat/completions' }}
           TF_VAR_gemini_api_url: ${{ vars.GEMINI_API_URL || 'https://generativelanguage.googleapis.com/v1beta/models' }}

@@ -25,8 +25,7 @@ provider "aws" {
 
 variable "google_client_id" {
   type        = string
-  default     = "548876938666-r0a6ir9ch13pe2t8i1g6p028c68h4vjc.apps.googleusercontent.com"
-  description = "Client ID de OAuth 2.0 de Google Cloud Console"
+  description = "Client ID de OAuth 2.0 de Google Cloud Console (TF_VAR_google_client_id)"
 }
 
 variable "google_client_secret" {
