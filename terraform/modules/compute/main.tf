@@ -8,6 +8,8 @@ terraform {
   }
 }
 
+data "aws_caller_identity" "current" {}
+
 # ==========================================
 # IAM ROLE & POLICIES FOR LAMBDAS
 # ==========================================
@@ -68,6 +70,13 @@ resource "aws_iam_policy" "lambda_custom" {
           "${var.dynamodb_table_arn}/stream/*",
           var.dynamodb_table_stream_arn
         ]
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "sqs:SendMessage"
+        ]
+        Resource = aws_sqs_queue.terms_broadcast_dlq.arn
       },
       {
         Effect = "Allow"
@@ -352,10 +361,17 @@ resource "aws_lambda_event_source_mapping" "suspension_stream" {
 
 # DynamoDB Stream trigger for new terms broadcast jobs (INSERT of TERMS_BROADCAST#*)
 resource "aws_lambda_event_source_mapping" "terms_broadcast_stream" {
-  event_source_arn  = var.dynamodb_table_stream_arn
-  function_name     = aws_lambda_function.terms_sync.arn
-  starting_position = "LATEST"
-  batch_size        = 10
+  event_source_arn       = var.dynamodb_table_stream_arn
+  function_name          = aws_lambda_function.terms_sync.arn
+  starting_position      = "LATEST"
+  batch_size             = 10
+  maximum_retry_attempts = 3
+
+  destination_config {
+    on_failure {
+      destination_arn = aws_sqs_queue.terms_broadcast_dlq.arn
+    }
+  }
 
   filter_criteria {
     filter {
@@ -369,6 +385,12 @@ resource "aws_lambda_event_source_mapping" "terms_broadcast_stream" {
       })
     }
   }
+}
+
+resource "aws_sqs_queue" "terms_broadcast_dlq" {
+  name                      = "jobnet-terms-broadcast-dlq-${var.environment}"
+  message_retention_seconds = 1209600
+  sqs_managed_sse_enabled   = true
 }
 
 # Scheduled retry to resume terms broadcast jobs left in PROCESSING
@@ -390,6 +412,181 @@ resource "aws_lambda_permission" "eventbridge_terms_sync" {
   function_name = aws_lambda_function.terms_sync.function_name
   principal     = "events.amazonaws.com"
   source_arn    = aws_cloudwatch_event_rule.terms_broadcast_retry.arn
+}
+
+# ==========================================
+# OBSERVABILITY: ALERTS, ALARMS & DLQ
+# ==========================================
+resource "aws_sns_topic" "alerts" {
+  name = "jobnet-alerts-${var.environment}"
+}
+
+resource "aws_sns_topic_subscription" "alerts_email" {
+  topic_arn = aws_sns_topic.alerts.arn
+  protocol  = "email"
+  endpoint  = var.ses_from_email
+}
+
+resource "aws_sns_topic_policy" "alerts" {
+  arn = aws_sns_topic.alerts.arn
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "AllowCloudWatchAlarmsPublish"
+        Effect = "Allow"
+        Principal = {
+          Service = "cloudwatch.amazonaws.com"
+        }
+        Action   = "sns:Publish"
+        Resource = aws_sns_topic.alerts.arn
+        Condition = {
+          StringEquals = {
+            "aws:SourceAccount" = data.aws_caller_identity.current.account_id
+          }
+        }
+      }
+    ]
+  })
+}
+
+resource "aws_cloudwatch_metric_alarm" "http_api_5xx" {
+  alarm_name          = "jobnet-http-api-5xx-${var.environment}"
+  alarm_description   = "HTTP API Gateway is returning 5xx responses"
+  namespace           = "AWS/ApiGateway"
+  metric_name         = "5xxError"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 5
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  dimensions = {
+    ApiId = aws_apigatewayv2_api.http_api.id
+    Stage = aws_apigatewayv2_stage.http_stage.name
+  }
+  alarm_actions = [aws_sns_topic.alerts.arn]
+}
+
+resource "aws_cloudwatch_metric_alarm" "ws_api_5xx" {
+  alarm_name          = "jobnet-ws-api-5xx-${var.environment}"
+  alarm_description   = "WebSocket API Gateway is returning 5xx responses"
+  namespace           = "AWS/ApiGateway"
+  metric_name         = "5xxError"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 5
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  dimensions = {
+    ApiId = aws_apigatewayv2_api.ws_api.id
+    Stage = aws_apigatewayv2_stage.ws_stage.name
+  }
+  alarm_actions = [aws_sns_topic.alerts.arn]
+}
+
+resource "aws_cloudwatch_metric_alarm" "api_lambda_errors" {
+  alarm_name          = "jobnet-api-errors-${var.environment}"
+  alarm_description   = "HTTP API Lambda is reporting errors"
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 5
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  dimensions = {
+    FunctionName = aws_lambda_function.api.function_name
+  }
+  alarm_actions = [aws_sns_topic.alerts.arn]
+}
+
+resource "aws_cloudwatch_metric_alarm" "ws_lambda_errors" {
+  alarm_name          = "jobnet-ws-errors-${var.environment}"
+  alarm_description   = "WebSocket router Lambda is reporting errors"
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 5
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  dimensions = {
+    FunctionName = aws_lambda_function.ws.function_name
+  }
+  alarm_actions = [aws_sns_topic.alerts.arn]
+}
+
+resource "aws_cloudwatch_metric_alarm" "terms_sync_lambda_errors" {
+  alarm_name          = "jobnet-terms-sync-errors-${var.environment}"
+  alarm_description   = "Terms sync/broadcast Lambda is reporting errors"
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  dimensions = {
+    FunctionName = aws_lambda_function.terms_sync.function_name
+  }
+  alarm_actions = [aws_sns_topic.alerts.arn]
+}
+
+resource "aws_cloudwatch_metric_alarm" "terms_sync_lambda_throttles" {
+  alarm_name          = "jobnet-terms-sync-throttles-${var.environment}"
+  alarm_description   = "Terms sync/broadcast Lambda is being throttled"
+  namespace           = "AWS/Lambda"
+  metric_name         = "Throttles"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  dimensions = {
+    FunctionName = aws_lambda_function.terms_sync.function_name
+  }
+  alarm_actions = [aws_sns_topic.alerts.arn]
+}
+
+resource "aws_cloudwatch_metric_alarm" "terms_broadcast_rule_failures" {
+  alarm_name          = "jobnet-terms-broadcast-rule-failures-${var.environment}"
+  alarm_description   = "EventBridge failed to invoke the terms broadcast retry Lambda"
+  namespace           = "AWS/Events"
+  metric_name         = "FailedInvocations"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  dimensions = {
+    RuleName = aws_cloudwatch_event_rule.terms_broadcast_retry.name
+  }
+  alarm_actions = [aws_sns_topic.alerts.arn]
+}
+
+resource "aws_cloudwatch_metric_alarm" "terms_broadcast_dlq_messages" {
+  alarm_name          = "jobnet-terms-broadcast-dlq-${var.environment}"
+  alarm_description   = "Terms broadcast stream has messages in its dead-letter queue"
+  namespace           = "AWS/SQS"
+  metric_name         = "ApproximateNumberOfMessagesVisible"
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  dimensions = {
+    QueueName = aws_sqs_queue.terms_broadcast_dlq.name
+  }
+  alarm_actions = [aws_sns_topic.alerts.arn]
 }
 
 # Permission for Cognito to invoke post_confirmation Lambda
