@@ -21,7 +21,7 @@ try {
   process.exit(1);
 }
 
-// 3. Verificación y auto-commit de cambios en Git si es necesario
+// 3. Verificar estado del repositorio sin crear commits automáticamente
 console.log("📦 [2/4] Verificando estado del repositorio Git...");
 let currentBranch = "develop";
 try {
@@ -35,24 +35,17 @@ try {
   } catch (_) {}
 }
 
-try {
-  const status = execSync("git status --porcelain", {
-    encoding: "utf-8",
-  }).trim();
-  if (status) {
-    console.log("   Detectados archivos modificados, guardando commit...");
-    execSync("git add .");
-    execSync('git commit -m "chore: automated pre-audit commit via npm run jenkins"');
-    console.log("   ✅ Commit generado localmente.");
-  } else {
-    console.log("   ℹ️  No hay cambios pendientes de commit en Git.");
-  }
-} catch (err) {
-  console.warn("   ⚠️  Nota sobre Git commit:", err.message);
+const status = execSync("git status --porcelain", { encoding: "utf-8" }).trim();
+if (status) {
+  console.warn(
+    "   ⚠️  Hay cambios sin commitear; este script no los commitea automáticamente.",
+  );
+} else {
+  console.log("   ℹ️  No hay cambios pendientes de commit en Git.");
 }
 
-// 4. Subir a la rama de auditoría (develop) en GitHub
-console.log('\n🌐 [3/4] Enviando cambios a la rama "develop" en GitHub...');
+// 4. Subir la rama actual sin force-push
+console.log(`\n🌐 [3/4] Enviando la rama actual (${currentBranch}) a GitHub...`);
 let remoteUrl = "";
 try {
   remoteUrl = execSync("git config --get remote.origin.url", {
@@ -66,12 +59,10 @@ if (!remoteUrl) {
 }
 
 try {
-  execSync("git push origin HEAD:refs/heads/develop --force-with-lease", {
-    stdio: "inherit",
-  });
-  console.log('   ✅ Rama "develop" sincronizada en GitHub.');
+  execSync("git push origin HEAD", { stdio: "inherit" });
+  console.log(`   ✅ Rama "${currentBranch}" sincronizada en GitHub.`);
 } catch (pushErr) {
-  console.error("\n❌ Error al enviar cambios a GitHub (rama develop):", pushErr.message);
+  console.error("\n❌ Error al enviar cambios a GitHub:", pushErr.message);
   process.exit(1);
 }
 
@@ -82,11 +73,17 @@ console.log(
 
 const JENKINS_HOST = process.env.JENKINS_URL || "http://localhost:8080";
 const JOB_NAME = process.env.JENKINS_JOB_NAME || "jobnet-back";
-const USER = process.env.JENKINS_USER || "francisco";
-const TOKEN = process.env.JENKINS_TOKEN || "11de4a71e27959163a7e1c20fc7444f0c5";
+const USER = process.env.JENKINS_USER;
+const TOKEN = process.env.JENKINS_TOKEN;
+if (!USER || !TOKEN) {
+  console.error(
+    "❌ Define JENKINS_USER y JENKINS_TOKEN en tu entorno antes de ejecutar este script.",
+  );
+  process.exit(1);
+}
 const CREDENTIALS = Buffer.from(`${USER}:${TOKEN}`).toString("base64");
 
-const queryParams = new URLSearchParams({ GIT_BRANCH: "develop" }).toString();
+const queryParams = new URLSearchParams({ GIT_BRANCH: currentBranch }).toString();
 const TRIGGER_URL = `${JENKINS_HOST}/job/${JOB_NAME}/buildWithParameters?${queryParams}`;
 
 function normalizeUrl(targetUrl) {
@@ -321,24 +318,10 @@ async function triggerAndGate() {
     console.log("✅ Pruebas Unitarias Vitest: APROBADAS");
     console.log("✅ Compilación TypeScript de Lambdas: EXITOSA");
     console.log("");
-    console.log('🚀 Desbloqueando candado de seguridad y promoviendo a producción ("main")...');
-
-    try {
-      execSync("git push origin HEAD:refs/heads/main", {
-        stdio: "inherit",
-        env: {
-          ...process.env,
-          JENKINS_GATEKEEPER_APPROVED: "true",
-        },
-      });
-      console.log("\n========================================================================");
-      console.log("☁️  ¡CÓDIGO PUBLICADO EXITOSAMENTE EN GITHUB MAIN!");
-      console.log("🚀 El despliegue a AWS (API Gateway + Lambdas + DynamoDB + S3) ha comenzado.");
-      console.log("========================================================================\n");
-    } catch (pushMainErr) {
-      console.error("\n❌ Error al promover cambios a main:", pushMainErr.message);
-      process.exit(1);
-    }
+    console.log(
+      "ℹ️  La promoción a producción (main) requiere revisión y merge de un Pull Request en GitHub; este script no hace push automático a main.",
+    );
+    console.log("========================================================================\n");
   } else {
     console.log(`\n\n========================================================================`);
     console.log(
