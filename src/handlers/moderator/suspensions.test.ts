@@ -185,6 +185,78 @@ describe("moderator suspensions handlers", () => {
       expect(data.status).toBe("Activa");
     });
 
+    it("should restore vacancies that were hidden when canceling suspension", async () => {
+      mockDynamoSend.mockImplementation(async (cmd: any) => {
+        const params = cmd?.params ?? {};
+        if (params.ExpressionAttributeValues?.[":pk"] === "APPEAL_CHAT#comp-1") {
+          return {
+            Items: [{ senderId: "comp-1" }, { senderId: "comp-1" }, { senderId: "comp-1" }],
+          };
+        }
+        if (params.KeyConditionExpression === "GSI1PK = :gsiPk") {
+          return {
+            Items: [
+              { PK: "JOB#job-1", SK: "METADATA", empresaUuid: "comp-1", suspendida: true },
+              { PK: "VACANCY#vac-1", SK: "METADATA", companyId: "comp-1", estado: "PAUSADA" },
+              { PK: "VACANCY#vac-other", SK: "METADATA", empresaUuid: "comp-2", estado: "PAUSADA" },
+            ],
+          };
+        }
+        if (params.FilterExpression?.includes("INCIDENT#")) return { Items: [] };
+        if (params.KeyConditionExpression?.includes("WS_CONNECTION#")) return { Items: [] };
+        return {};
+      });
+
+      const res = await cancelSuspension(
+        {
+          pathParameters: { id: "comp-1" },
+          body: JSON.stringify({ notes: "Aclarado" }),
+        } as any,
+        {} as any,
+        () => {},
+      );
+      expect(res.statusCode).toBe(200);
+      const updateCalls = mockDynamoSend.mock.calls
+        .map(([cmd]) => cmd?.params)
+        .filter(
+          (params) =>
+            params?.Key?.PK === "JOB#job-1" || params?.Key?.PK === "VACANCY#vac-1",
+        );
+      expect(updateCalls).toHaveLength(2);
+      expect(updateCalls[0]?.ExpressionAttributeValues[":st"]).toBe("Activa");
+      expect(updateCalls[1]?.ExpressionAttributeValues[":st"]).toBe("ACTIVA");
+    });
+
+    it("should not hide jobs belonging to another company when confirming suspension", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Items: [{ senderId: "comp-1" }, { senderId: "comp-1" }, { senderId: "comp-1" }],
+      });
+      mockDynamoSend.mockResolvedValueOnce({}); // Delete grace period
+      mockDynamoSend.mockResolvedValueOnce({}); // Update profile
+      mockDynamoSend.mockResolvedValueOnce({
+        Items: [
+          { PK: "JOB#other-job", SK: "METADATA", empresaUuid: "comp-2" },
+          { PK: "JOB#unowned-job", SK: "METADATA" },
+        ],
+      }); // hideCompanyJobs query
+      mockDynamoSend.mockResolvedValueOnce({}); // Put notification
+      mockDynamoSend.mockResolvedValueOnce({}); // saveAuditLog
+
+      const res = await confirmSuspension(
+        {
+          pathParameters: { id: "comp-1" },
+          body: JSON.stringify({ reason: "Violación grave", force: true }),
+        } as any,
+        {} as any,
+        () => {},
+      );
+      expect(res.statusCode).toBe(200);
+      const jobUpdates = mockDynamoSend.mock.calls
+        .map(([cmd]) => cmd?.params)
+        .filter((params) => params?.Key?.PK === "JOB#other-job" || params?.Key?.PK === "JOB#unowned-job");
+      expect(jobUpdates).toHaveLength(0);
+    });
+
     it("should return 500 on database error", async () => {
       mockDynamoSend.mockResolvedValueOnce({
         Items: [{ senderId: "comp-1" }, { senderId: "comp-1" }, { senderId: "comp-1" }],
@@ -223,8 +295,8 @@ describe("moderator suspensions handlers", () => {
       mockDynamoSend.mockResolvedValueOnce({}); // DeleteCommand grace period
       mockDynamoSend.mockResolvedValueOnce({}); // UpdateCommand profile
       mockDynamoSend.mockResolvedValueOnce({
-        Items: [{ PK: "JOB#job-1", SK: "METADATA" }],
-      }); // Scan jobs
+        Items: [{ PK: "JOB#job-1", SK: "METADATA", empresaUuid: "comp-1" }],
+      }); // Query job-1
       mockDynamoSend.mockResolvedValueOnce({}); // UpdateCommand job
       mockDynamoSend.mockResolvedValueOnce({}); // PutCommand notification
       mockDynamoSend.mockResolvedValueOnce({}); // saveAuditLog

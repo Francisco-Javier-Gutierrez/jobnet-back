@@ -60,8 +60,8 @@ const hideCompanyJobs = async (companyId: string, timestamp: string): Promise<vo
     }),
   );
   for (const item of (jobsResult.Items ?? []) as DynamoRecord[]) {
-    const empresaUuid = str(item.empresaUuid);
-    if (empresaUuid && empresaUuid !== companyId) continue;
+    const empresaUuid = str(item.empresaUuid) || str(item.companyId);
+    if (!empresaUuid || empresaUuid !== companyId) continue;
     const pk = str(item.PK);
     if (pk.startsWith(`${Prefix.JOB}#`)) {
       await docClient.send(
@@ -82,6 +82,52 @@ const hideCompanyJobs = async (companyId: string, timestamp: string): Promise<vo
             ":st": "PAUSADA",
             ":s": true,
             ":o": true,
+            ":u": timestamp,
+          },
+        }),
+      );
+    }
+  }
+};
+
+const restoreCompanyJobs = async (companyId: string, timestamp: string): Promise<void> => {
+  const jobsResult = await docClient.send(
+    new QueryCommand({
+      TableName: tableName,
+      IndexName: "GSI1",
+      KeyConditionExpression: "GSI1PK = :gsiPk",
+      ExpressionAttributeValues: { ":gsiPk": Prefix.VACANCIES_INDEX },
+    }),
+  );
+  for (const item of (jobsResult.Items ?? []) as DynamoRecord[]) {
+    const empresaUuid = str(item.empresaUuid) || str(item.companyId);
+    if (!empresaUuid || empresaUuid !== companyId) continue;
+    const pk = str(item.PK);
+    const wasHiddenBySuspension =
+      item.suspendida === true ||
+      str(item.estatus) === "Oculta" ||
+      str(item.estado) === "PAUSADA";
+    if (!wasHiddenBySuspension) continue;
+
+    if (pk.startsWith(`${Prefix.JOB}#`)) {
+      await docClient.send(
+        new UpdateCommand({
+          TableName: tableName,
+          Key: { PK: pk, SK: "METADATA" },
+          UpdateExpression: "SET estatus = :st, suspendida = :s, updatedAt = :u",
+          ExpressionAttributeValues: { ":st": "Activa", ":s": false, ":u": timestamp },
+        }),
+      );
+    } else if (pk.startsWith(`${Prefix.VACANCY}#`)) {
+      await docClient.send(
+        new UpdateCommand({
+          TableName: tableName,
+          Key: { PK: pk, SK: "METADATA" },
+          UpdateExpression: "SET estado = :st, suspendida = :s, oculta = :o, updatedAt = :u",
+          ExpressionAttributeValues: {
+            ":st": "ACTIVA",
+            ":s": false,
+            ":o": false,
             ":u": timestamp,
           },
         }),
@@ -265,6 +311,7 @@ export const cancelSuspension: APIGatewayProxyHandler = async (event) => {
       callerRole,
       callerId,
     );
+    await restoreCompanyJobs(companyId, timestamp);
 
     return jsonResponse(200, {
       message: "Suspensión cancelada y cuenta restablecida a Activa",
