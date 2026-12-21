@@ -2,7 +2,7 @@ import express, { Request, Response, NextFunction } from "express";
 import cors from "cors";
 import helmet from "helmet";
 import router from "./routes";
-import { getFreshEnv } from "./config/env";
+import { getEnv } from "./config/env";
 import { logger } from "./shared/logging";
 import { getHealthPayload, getRootPayload } from "./modules/health/presentation/health.controller";
 
@@ -27,7 +27,7 @@ const LOCAL_ORIGINS = [
 ];
 
 export const isAllowedCorsOrigin = (origin: string): boolean => {
-  const env = getFreshEnv();
+  const env = getEnv();
   const envOrigins = env.corsOrigins;
   const allowed = [...DEFAULT_PROD_ORIGINS, ...envOrigins];
   if (env.nodeEnv !== "production") {
@@ -88,15 +88,20 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     typeof err === "object" && err !== null
       ? (err as { statusCode?: unknown; status?: unknown; message?: unknown; stack?: unknown })
       : {};
-  const statusCode =
+  const rawStatus =
     typeof record.statusCode === "number"
       ? record.statusCode
       : typeof record.status === "number"
         ? record.status
         : 500;
-  const message = typeof record.message === "string" ? record.message : "Internal Server Error";
-  errorLogger.error("Express error handler", { statusCode, error: message });
-  const env = getFreshEnv();
+  const statusCode = rawStatus >= 400 && rawStatus < 500 ? rawStatus : 500;
+  const rawMessage = typeof record.message === "string" ? record.message : "";
+  const message =
+    statusCode >= 500
+      ? "Error interno del servidor."
+      : rawMessage || "Solicitud inválida.";
+  errorLogger.error("Express error handler", { statusCode, error: rawMessage });
+  const env = getEnv();
   res.status(statusCode).json({
     error: message,
     ...(env.nodeEnv === "development" && typeof record.stack === "string"

@@ -1,13 +1,18 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
-import { GetCommand, PutCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { getEnv } from "../../../config/env";
 import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
 import { Keys, Prefix } from "../../../shared/db/keys";
 import { jsonResponse, parseJsonBody } from "../../../shared/http";
 import { nowIso } from "../../../shared/time";
 import { safeIdSchema } from "../../../shared/validation";
-import { extractAuthContext, isLegacyHeaderlessTestEvent } from "../../../utils/authHelper";
+import {
+  extractAuthContext,
+  isLegacyHeaderlessTestEvent,
+  isPrivilegedAuth,
+} from "../../../utils/authHelper";
 import { notificationService } from "../../notifications/application/notification.service";
+import { saveAuditLog } from "../../../handlers/moderator/common";
 
 type DynamoRecord = Record<string, unknown>;
 
@@ -18,19 +23,31 @@ const str = (value: unknown): string => (typeof value === "string" ? value : "")
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
-const isAuthorized = async (event: Parameters<APIGatewayProxyHandler>[0]): Promise<boolean> => {
+const authorizeModerator = async (
+  event: Parameters<APIGatewayProxyHandler>[0],
+  deniedMessage: string,
+): Promise<
+  | { ok: false; response: ReturnType<typeof jsonResponse> }
+  | { ok: true; callerId: string }
+> => {
   const auth = await extractAuthContext(event);
-  return auth.isAdmin || auth.isModerator || isLegacyHeaderlessTestEvent(event);
+  const legacy = isLegacyHeaderlessTestEvent(event);
+  if (!auth.isAuthenticated && !legacy) {
+    return { ok: false, response: jsonResponse(401, { error: "No autorizado" }) };
+  }
+  if (!isPrivilegedAuth(auth) && !legacy) {
+    return { ok: false, response: jsonResponse(403, { error: deniedMessage }) };
+  }
+  return { ok: true, callerId: auth.userId || (auth.isAdmin ? "ADMIN" : "MODERATOR") };
 };
 
 export const getVerificationRequests: APIGatewayProxyHandler = async (event) => {
   try {
-    if (!(await isAuthorized(event))) {
-      return jsonResponse(403, {
-        error:
-          "Acceso denegado: Solicitudes de verificación exclusivas para Moderadores y Administradores.",
-      });
-    }
+    const authorized = await authorizeModerator(
+      event,
+      "Acceso denegado: Solicitudes de verificación exclusivas para Moderadores y Administradores.",
+    );
+    if (!authorized.ok) return authorized.response;
 
     const result = await docClient.send(
       new QueryCommand({
@@ -67,12 +84,11 @@ export const resolveVerification: APIGatewayProxyHandler = async (event) => {
       return jsonResponse(400, { error: "Missing or invalid path parameter 'companyId'" });
     }
 
-    if (!(await isAuthorized(event))) {
-      return jsonResponse(403, {
-        error:
-          "Acceso denegado: Resolución de verificación exclusiva para Moderadores y Administradores.",
-      });
-    }
+    const authorized = await authorizeModerator(
+      event,
+      "Acceso denegado: Resolución de verificación exclusiva para Moderadores y Administradores.",
+    );
+    if (!authorized.ok) return authorized.response;
 
     const parseResult = parseJsonBody<{ approve?: unknown }>(event.body);
     if (!parseResult.success) return parseResult.response;
@@ -88,6 +104,10 @@ export const resolveVerification: APIGatewayProxyHandler = async (event) => {
     if (!existingItem) {
       return jsonResponse(404, { error: "Company profile not found" });
     }
+    const targetRole = str(existingItem.tipoUsuario).toUpperCase();
+    if (targetRole && targetRole !== "ORGANIZACION" && targetRole !== "EMPRESA") {
+      return jsonResponse(400, { error: "El perfil objetivo no es una organización" });
+    }
 
     if (
       approve &&
@@ -100,14 +120,31 @@ export const resolveVerification: APIGatewayProxyHandler = async (event) => {
       });
     }
 
-    const updatedItem: DynamoRecord = {
-      ...existingItem,
-      organizacionVerificada: approve,
-      estatusVerificacion: approve ? "Verificada" : "Rechazada",
-      fechaActualizacion: nowIso(),
-    };
+    const timestamp = nowIso();
+    const estatusVerificacion = approve ? "Verificada" : "Rechazada";
+    await docClient.send(
+      new UpdateCommand({
+        TableName: tableName,
+        Key: Keys.profile(companyId),
+        UpdateExpression:
+          "SET organizacionVerificada = :v, estatusVerificacion = :s, fechaActualizacion = :u",
+        ExpressionAttributeValues: {
+          ":v": approve,
+          ":s": estatusVerificacion,
+          ":u": timestamp,
+        },
+      }),
+    );
 
-    await docClient.send(new PutCommand({ TableName: tableName, Item: updatedItem }));
+    await saveAuditLog({
+      targetId: companyId,
+      targetType: "ORGANIZACION",
+      action: approve ? "VERIFICACION_APROBADA" : "VERIFICACION_RECHAZADA",
+      reason: approve
+        ? "Solicitud de verificación corporativa aprobada"
+        : "Solicitud de verificación corporativa rechazada",
+      executorId: authorized.callerId,
+    });
 
     void notificationService.create({
       userId: companyId,
@@ -123,7 +160,7 @@ export const resolveVerification: APIGatewayProxyHandler = async (event) => {
       success: true,
       companyId,
       organizacionVerificada: approve,
-      estatusVerificacion: updatedItem.estatusVerificacion,
+      estatusVerificacion,
     });
   } catch (error: unknown) {
     return jsonResponse(500, { error: errorMessage(error) });

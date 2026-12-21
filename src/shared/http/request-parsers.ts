@@ -19,7 +19,7 @@ export function parseJsonBody<T = unknown>(
   rawBody: unknown,
   headers: HttpHeaders = BASE_JSON_HEADERS,
 ): ParseResult<T> {
-  if (rawBody === null || rawBody === undefined || rawBody === "") {
+  if (rawBody === null || rawBody === undefined) {
     return { success: true, data: {} as T };
   }
 
@@ -27,12 +27,36 @@ export function parseJsonBody<T = unknown>(
     return { success: true, data: rawBody as T };
   }
 
-  if (typeof rawBody !== "string") {
-    return { success: true, data: {} as T };
+  if (typeof rawBody !== "string" || rawBody.trim() === "") {
+    return {
+      success: false,
+      response: jsonResponse(
+        400,
+        {
+          error: "El cuerpo de la solicitud debe ser un objeto JSON válido.",
+          code: "INVALID_JSON",
+        },
+        headers,
+      ),
+    };
   }
 
   try {
-    return { success: true, data: JSON.parse(rawBody) as T };
+    const parsed = JSON.parse(rawBody) as unknown;
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {
+        success: false,
+        response: jsonResponse(
+          400,
+          {
+            error: "El cuerpo de la solicitud debe ser un objeto JSON válido.",
+            code: "INVALID_JSON",
+          },
+          headers,
+        ),
+      };
+    }
+    return { success: true, data: parsed as T };
   } catch {
     return {
       success: false,

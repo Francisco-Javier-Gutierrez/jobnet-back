@@ -59,8 +59,9 @@ async function main() {
 
     // Extract all used S3 keys
     // URLs look like: https://jobnet-uploads-prod.s3.us-east-1.amazonaws.com/uploads/...
+    const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const regex = new RegExp(
-      `https://${BUCKET_NAME}\\.s3\\.${REGION}\\.amazonaws\\.com/([^"\\\\s]+)`,
+      `https://${escapeRegex(BUCKET_NAME)}\\.s3\\.${escapeRegex(REGION)}\\.amazonaws\\.com/([^"\\s]+)`,
       "g",
     );
     let match;
@@ -103,7 +104,8 @@ async function main() {
         s3ObjectsCount++;
         const key = s3Obj.Key;
 
-        // Skip keys that aren't in the 'uploads/' directory if necessary, but generally we check all
+        // Only managed upload objects are eligible for orphan cleanup.
+        if (!key || !key.startsWith("uploads/")) continue;
         if (!activeS3Keys.has(key)) {
           console.log(`Deleting orphaned S3 object: ${key}`);
           await s3Client.send(
@@ -126,4 +128,7 @@ async function main() {
   console.log("Cleanup completed successfully.");
 }
 
-main().catch(console.error);
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

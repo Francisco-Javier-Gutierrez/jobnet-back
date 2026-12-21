@@ -40,9 +40,18 @@ export const adaptHandler = (handler: APIGatewayProxyHandler): ExpressHandler =>
       }
 
       const env = getFreshEnv();
-      const requestWithAuthorizer = req as Request & { authorizer?: unknown };
+      const requestWithAuthorizer = req as Request & {
+        authorizer?: unknown;
+        apiGateway?: { event?: { requestContext?: { authorizer?: unknown } } };
+      };
+      const gatewayAuthorizer =
+        requestWithAuthorizer.apiGateway?.event?.requestContext?.authorizer ??
+        requestWithAuthorizer.authorizer;
       const headerRequestId = req.headers["x-request-id"];
-      const requestId = (typeof headerRequestId === "string" && headerRequestId) || newId();
+      const requestId =
+        typeof headerRequestId === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(headerRequestId)
+          ? headerRequestId
+          : newId();
 
       const event: APIGatewayProxyEvent = {
         body: rawBody,
@@ -84,7 +93,7 @@ export const adaptHandler = (handler: APIGatewayProxyHandler): ExpressHandler =>
           requestTimeEpoch: Date.now(),
           resourceId: "proxy",
           resourcePath: req.route?.path || req.path,
-          authorizer: requestWithAuthorizer.authorizer as never,
+          authorizer: gatewayAuthorizer as never,
         },
         resource: req.route?.path || req.path,
       };
@@ -97,10 +106,11 @@ export const adaptHandler = (handler: APIGatewayProxyHandler): ExpressHandler =>
 
       const response = result as APIGatewayProxyResult;
       if (response.headers) {
+        const hasCorsOrigin = Boolean(res.getHeader("Access-Control-Allow-Origin"));
         for (const [key, val] of Object.entries(response.headers)) {
-          if (val !== undefined && key.toLowerCase() !== "transfer-encoding") {
-            res.setHeader(key, toResHeaderValue(val as string | number | boolean));
-          }
+          if (val === undefined || key.toLowerCase() === "transfer-encoding") continue;
+          if (key.toLowerCase() === "access-control-allow-origin" && hasCorsOrigin) continue;
+          res.setHeader(key, toResHeaderValue(val as string | number | boolean));
         }
       }
 

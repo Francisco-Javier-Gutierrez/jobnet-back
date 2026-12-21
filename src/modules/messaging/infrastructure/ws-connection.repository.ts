@@ -18,6 +18,8 @@ export class WsConnectionRepository extends DynamoRepository {
     await this.put({
       ...Keys.wsConnection(connection.connectionId),
       userId: connection.userId,
+      role: connection.role || "",
+      isModerator: Boolean(connection.isModerator),
       createdAt,
     });
     await this.put({

@@ -200,41 +200,67 @@ export class ChatService {
         new GetCommand({ TableName: this.tableName, Key: Keys.vacancy(jobId) }),
       );
       const job = (jobRes.Item ?? null) as DynamoRecord | null;
-      if (job) {
-        companyId = str(job.empresaUuid);
-        const isCandidate = senderId === candidateId;
-        const isCompany = senderId === companyId;
-        const allowModerator = Boolean(input.allowModerator && input.isModerator);
-        if (!isCandidate && !isCompany && !allowModerator) {
-          return {
-            outcome: "forbidden",
-            error: "Not authorized to send messages in this conversation",
-          };
-        }
-      } else if (input.requireVacancy) {
-        return { outcome: "vacancy_not_found" };
+      if (!job) {
+        if (input.requireVacancy !== false) return { outcome: "vacancy_not_found" };
+        return {
+          outcome: "forbidden",
+          error: "Not authorized to send messages in this conversation",
+        };
+      }
+      companyId = str(job.empresaUuid) || str(job.companyId);
+      const isCandidate = senderId === candidateId;
+      const isCompany = senderId === companyId;
+      const allowModerator = Boolean(input.allowModerator && input.isModerator);
+      if (!isCandidate && !isCompany && !allowModerator) {
+        return {
+          outcome: "forbidden",
+          error: "Not authorized to send messages in this conversation",
+        };
       }
 
-      try {
-        const appRes = await this.client.send(
-          new GetCommand({
-            TableName: this.tableName,
-            Key: Keys.legacyApplicationByJob(jobId, candidateId),
-          }),
-        );
-        const appItem = appRes.Item as DynamoRecord | undefined;
-        if (appItem && CLOSED_APPLICATION_STATUSES.includes(str(appItem.status))) {
+      if (!allowModerator) {
+        try {
+          // An application must exist for this (job, candidate) pair; otherwise any
+          // user could inject messages/notifications into arbitrary chat partitions.
+          const canonicalRes = await this.client.send(
+            new GetCommand({
+              TableName: this.tableName,
+              Key: Keys.applicationByJob(jobId, candidateId),
+            }),
+          );
+          let appItem = canonicalRes.Item as DynamoRecord | undefined;
+          if (!appItem) {
+            const legacyRes = await this.client.send(
+              new GetCommand({
+                TableName: this.tableName,
+                Key: Keys.legacyApplicationByJob(jobId, candidateId),
+              }),
+            );
+            appItem = legacyRes.Item as DynamoRecord | undefined;
+          }
+          if (!appItem) {
+            return {
+              outcome: "forbidden",
+              error: "Forbidden: No existe una postulación para esta conversación.",
+            };
+          }
+          if (CLOSED_APPLICATION_STATUSES.includes(str(appItem.status).toUpperCase())) {
+            return {
+              outcome: "application_closed",
+              error: "Forbidden: La postulación ha sido cerrada y el chat es de solo lectura.",
+            };
+          }
+        } catch (err: unknown) {
+          log.error("Error verificando postulación para chat", {
+            jobId,
+            candidateId,
+            error: err instanceof Error ? err.message : String(err),
+          });
           return {
-            outcome: "application_closed",
-            error: "Forbidden: La postulación ha sido cerrada y el chat es de solo lectura.",
+            outcome: "forbidden",
+            error: "Forbidden: No se pudo verificar la postulación para esta conversación.",
           };
         }
-      } catch (err: unknown) {
-        log.error("Error verificando estado de postulación", {
-          jobId,
-          candidateId,
-          error: err instanceof Error ? err.message : String(err),
-        });
       }
     }
 
@@ -252,7 +278,6 @@ export class ChatService {
             ":skPrefix": "MSG#",
             ":mid": input.clientMessageId,
           },
-          Limit: 1,
           ScanIndexForward: false,
         }),
       );
@@ -416,7 +441,21 @@ export class ChatService {
     return Boolean(incidentCompany && incidentCompany === userId);
   }
 
-  private async isAppealClosed(appealId: string): Promise<boolean> {
+  private async isAppealClosed(appealId: string, companyId: string): Promise<boolean> {
+    if (appealId === companyId) {
+      // Organization-level appeal thread: closed once the suspension process is resolved.
+      const profileRes = await this.client.send(
+        new GetCommand({ TableName: this.tableName, Key: Keys.profile(companyId) }),
+      );
+      const profile = (profileRes.Item ?? {}) as DynamoRecord;
+      const suspensionStatus = str(profile.suspensionStatus).toUpperCase();
+      if (
+        profile.bloqueada === true ||
+        ["CANCELLED", "SUSPENDED", "SUSPENDED_BY_TTL"].includes(suspensionStatus)
+      ) {
+        return true;
+      }
+    }
     const incidentCheck = await this.client.send(
       new GetCommand({ TableName: this.tableName, Key: Keys.incident(appealId) }),
     );
@@ -445,16 +484,40 @@ export class ChatService {
     const text = input.text || "";
     const attachmentUrl = input.attachmentUrl;
 
-    if (!input.isModerator && senderId !== companyId) {
-      return {
-        outcome: "forbidden",
-        error: "Forbidden: No autorizado para escribir en este canal de apelación.",
-      };
+    if (!input.isModerator) {
+      if (senderId !== companyId) {
+        return {
+          outcome: "forbidden",
+          error: "Forbidden: No autorizado para escribir en este canal de apelación.",
+        };
+      }
+      const canAccess = await this.canAccessAppealThread(appealId, senderId).catch(() => false);
+      if (!canAccess) {
+        return {
+          outcome: "forbidden",
+          error: "Forbidden: No autorizado para escribir en este canal de apelación.",
+        };
+      }
+    } else if (appealId !== companyId) {
+      // Moderators may write to vacancy/incident appeal threads, but the target
+      // companyId must match the actual owner of the thread.
+      const vacancyRes = await this.client
+        .send(new GetCommand({ TableName: this.tableName, Key: Keys.vacancy(appealId) }))
+        .catch(() => ({ Item: null }));
+      const vacancy = (vacancyRes.Item ?? {}) as DynamoRecord;
+      const vacancyOwner =
+        str(vacancy.empresaUuid) || str(vacancy.companyId) || str(vacancy.usuarioUuid);
+      if (vacancyOwner && vacancyOwner !== companyId) {
+        return {
+          outcome: "forbidden",
+          error: "Forbidden: El canal de apelación no pertenece a la organización indicada.",
+        };
+      }
     }
 
     if (!input.skipClosedCheck) {
       try {
-        if (await this.isAppealClosed(appealId)) {
+        if (await this.isAppealClosed(appealId, companyId)) {
           return {
             outcome: "closed",
             error: "Forbidden: El canal de apelación ha sido cerrado y es de solo lectura.",
@@ -585,6 +648,14 @@ export class ChatService {
     const isAdmin = roleUpper === "ADMIN";
     const isMod = roleUpper === "MODERATOR" || roleUpper === "MODERADOR" || isAdmin;
 
+    // Authorize ownership before revealing lock/assignment state.
+    if (!isMod && senderId !== str(ticket.userId)) {
+      return {
+        outcome: "forbidden",
+        error: "Forbidden: No tienes permiso para escribir en este ticket de soporte.",
+      };
+    }
+
     const supportLock = getSupportConversationLock({
       status: str(ticket.status),
       chatBlocked: ticket.chatBlocked === true,
@@ -601,13 +672,6 @@ export class ChatService {
               },
             }
           : {}),
-      };
-    }
-
-    if (!isMod && senderId !== str(ticket.userId)) {
-      return {
-        outcome: "forbidden",
-        error: "Forbidden: No tienes permiso para escribir en este ticket de soporte.",
       };
     }
 
@@ -636,44 +700,69 @@ export class ChatService {
     }
 
     const timestamp = nowIso();
-    const messageId = input.clientMessageId || `msg-${Date.now()}`;
+    const messageId = input.clientMessageId || newId();
 
     if (isMod && !ticket.assignedModeratorId) {
       const assignedName = input.senderName || "Moderador";
-      ticket.assignedModeratorId = senderId;
-      ticket.assignedModeratorName = assignedName;
-      ticket.status = "EN_ATENCION";
-      if (transport === "http") ticket.assignedAt = timestamp;
-      await this.client.send(
-        new UpdateCommand({
-          TableName: this.tableName,
-          Key: Keys.supportTicket(ticketId),
-          UpdateExpression:
-            transport === "http"
-              ? "SET assignedModeratorId = :mid, assignedModeratorName = :mname, assignedAt = :mat, #st = :status, GSI1SK = :gsiSk, updatedAt = :u"
-              : "SET assignedModeratorId = :mid, assignedModeratorName = :mname, #st = :status, GSI1SK = :gsiSk, updatedAt = :u",
-          ExpressionAttributeNames: { "#st": "status" },
-          ExpressionAttributeValues: {
-            ":mid": senderId,
-            ":mname": assignedName,
-            ...(transport === "http" ? { ":mat": timestamp } : {}),
-            ":status": "EN_ATENCION",
-            ":gsiSk": `STATUS#EN_ATENCION#DATE#${timestamp}`,
-            ":u": timestamp,
-          },
-        }),
-      );
+      try {
+        await this.client.send(
+          new UpdateCommand({
+            TableName: this.tableName,
+            Key: Keys.supportTicket(ticketId),
+            UpdateExpression:
+              transport === "http"
+                ? "SET assignedModeratorId = :mid, assignedModeratorName = :mname, assignedAt = :mat, #st = :status, GSI1SK = :gsiSk, updatedAt = :u"
+                : "SET assignedModeratorId = :mid, assignedModeratorName = :mname, #st = :status, GSI1SK = :gsiSk, updatedAt = :u",
+            ConditionExpression:
+              "attribute_not_exists(assignedModeratorId) OR assignedModeratorId = :mid",
+            ExpressionAttributeNames: { "#st": "status" },
+            ExpressionAttributeValues: {
+              ":mid": senderId,
+              ":mname": assignedName,
+              ...(transport === "http" ? { ":mat": timestamp } : {}),
+              ":status": "EN_ATENCION",
+              ":gsiSk": `STATUS#EN_ATENCION#DATE#${timestamp}`,
+              ":u": timestamp,
+            },
+          }),
+        );
+        ticket.assignedModeratorId = senderId;
+        ticket.assignedModeratorName = assignedName;
+        ticket.status = "EN_ATENCION";
+        if (transport === "http") ticket.assignedAt = timestamp;
+      } catch (err: unknown) {
+        const errName = err instanceof Error ? err.name : "";
+        if (errName === "ConditionalCheckFailedException") {
+          return {
+            outcome: "forbidden",
+            error: "Este ticket ya fue asignado a otro moderador.",
+          };
+        }
+        throw err;
+      }
     }
 
     const resolvedSenderName =
       input.senderName ||
       (isMod ? str(ticket.assignedModeratorName) || "Moderador" : str(ticket.userName));
-    const resolvedAttachments =
+    const resolvedAttachments = (
       Array.isArray(input.attachments) && input.attachments.length > 0
         ? input.attachments
         : attachmentUrl
           ? [{ url: attachmentUrl, name: input.attachmentName || "attachment" }]
-          : [];
+          : []
+    )
+      .filter(
+        (attachment): attachment is Record<string, unknown> =>
+          typeof attachment === "object" && attachment !== null && !Array.isArray(attachment),
+      )
+      .map((attachment) => ({
+        url: str(attachment.url),
+        name: str(attachment.name) || "attachment",
+        ...(str(attachment.type) ? { type: str(attachment.type) } : {}),
+      }))
+      .filter((attachment) => /^https:\/\//i.test(attachment.url))
+      .slice(0, 10);
 
     const messageItem: DynamoRecord = {
       ...Keys.supportMessage(ticketId, timestamp, messageId),

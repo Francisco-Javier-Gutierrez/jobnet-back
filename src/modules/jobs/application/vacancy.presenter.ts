@@ -23,6 +23,7 @@ export function toVacancyInputItem(
     : arr(item.screeningQuestions);
   const preguntas = origenPreguntas;
   const sectores = arr(item.sectores);
+  const salarioConfidencial = Boolean(item.salarioConfidencial || item.isSalaryConfidential);
   const id = str(item.PK).startsWith(`${Prefix.VACANCY}#`)
     ? extractIdFromPk(str(item.PK), Prefix.VACANCY)
     : str(item.id);
@@ -35,11 +36,15 @@ export function toVacancyInputItem(
     lat: ubicacion.lat || item.lat || 0,
     lng: ubicacion.lng || item.lng || 0,
     modalidad: item.modalidad || "Presencial",
-    salario: item.salario || 0,
-    salarioMinimo: item.salarioMinimo || 0,
-    salarioMaximo: item.salarioMaximo || 0,
-    salarioConfidencial: Boolean(item.salarioConfidencial || item.isSalaryConfidential),
-    isSalaryConfidential: Boolean(item.salarioConfidencial || item.isSalaryConfidential),
+    ...(salarioConfidencial
+      ? {}
+      : {
+          salario: item.salario || 0,
+          salarioMinimo: item.salarioMinimo || 0,
+          salarioMaximo: item.salarioMaximo || 0,
+        }),
+    salarioConfidencial,
+    isSalaryConfidential: salarioConfidencial,
     municipio: item.municipio || "Toluca",
     location:
       item.location ||
@@ -57,6 +62,8 @@ export function toVacancyInputItem(
     vacantesDisponibles: item.vacantesDisponibles ? Number(item.vacantesDisponibles) : 1,
     maxPostulantes: item.maxPostulantes ? Number(item.maxPostulantes) : null,
     estado: item.estado || "Activa",
+    banderaRevisionObligatoria: Boolean(item.banderaRevisionObligatoria),
+    suspendida: Boolean(item.suspendida),
     createdAt: item.fechaCreacion || item.createdAt,
     fechaCierre: item.fechaCierre || item.fechaVigencia,
     fechaVigencia: item.fechaVigencia || item.fechaCierre,

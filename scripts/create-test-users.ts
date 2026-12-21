@@ -26,6 +26,13 @@ if (!USER_POOL_ID || !TABLE_NAME) {
   process.exit(1);
 }
 
+if (process.env.NODE_ENV === "production" && process.env.CONFIRM_CREATE_TEST_USERS !== "YES") {
+  console.error(
+    "Script de usuarios de prueba bloqueado en producción. Define CONFIRM_CREATE_TEST_USERS=YES explícitamente si realmente deseas continuar.",
+  );
+  process.exit(1);
+}
+
 function loadUsers(): TestUserConfig[] {
   const raw = process.env.TEST_USERS_JSON || "";
   if (!raw.trim()) {
@@ -154,4 +161,7 @@ async function run() {
   console.log("\nProceso terminado.");
 }
 
-run();
+run().catch((error) => {
+  console.error("Error inesperado creando usuarios de prueba:", error);
+  process.exitCode = 1;
+});

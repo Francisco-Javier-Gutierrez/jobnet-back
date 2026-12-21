@@ -159,17 +159,22 @@ export const initiateSuspension: APIGatewayProxyHandler = async (event) => {
     const callerRole = auth.isAdmin ? "ADMIN" : "MODERATOR";
     const callerId = auth.userId || callerRole;
 
-    if (auth.isModerator && !auth.isAdmin) {
-      const profileCheck = await docClient
-        .send(new GetCommand({ TableName: tableName, Key: Keys.profile(companyId) }))
-        .catch(() => ({ Item: null }));
-      const profile = (profileCheck?.Item ?? null) as DynamoRecord | null;
-      if (profile?.revokedByRole === "ADMIN") {
-        return jsonResponse(403, {
-          error:
-            "Acceso denegado: Esta organización fue restituida por un Administrador Central y no puede ser suspendida por un Moderador de Comunidad.",
-        });
-      }
+    const profileCheck = await docClient.send(
+      new GetCommand({ TableName: tableName, Key: Keys.profile(companyId) }),
+    );
+    const profile = (profileCheck.Item ?? null) as DynamoRecord | null;
+    if (!profile) {
+      return jsonResponse(404, { error: "Organización no encontrada" });
+    }
+    const targetRole = str(profile.tipoUsuario).toUpperCase();
+    if (targetRole && targetRole !== "ORGANIZACION" && targetRole !== "EMPRESA") {
+      return jsonResponse(400, { error: "El usuario objetivo no es una organización" });
+    }
+    if (auth.isModerator && !auth.isAdmin && profile.revokedByRole === "ADMIN") {
+      return jsonResponse(403, {
+        error:
+          "Acceso denegado: Esta organización fue restituida por un Administrador Central y no puede ser suspendida por un Moderador de Comunidad.",
+      });
     }
 
     const res = await executeOrgSuspensionInitiation(
@@ -222,8 +227,12 @@ export const cancelSuspension: APIGatewayProxyHandler = async (event) => {
         .catch(() => ({ Item: null }));
       const graceItem = (graceRes?.Item ?? null) as DynamoRecord | null;
       const profileItem = (profileRes?.Item ?? null) as DynamoRecord | null;
-      const suspendedByRole = graceItem?.initiatedByRole || profileItem?.suspendedByRole;
-      if (suspendedByRole === "ADMIN") {
+      const adminRoles = [
+        graceItem?.initiatedByRole,
+        profileItem?.suspendedByRole,
+        profileItem?.dictamenByRole,
+      ];
+      if (adminRoles.some((role) => role === "ADMIN")) {
         return jsonResponse(403, {
           error:
             "Acceso denegado: Esta sanción fue dictaminada por un Administrador Central con autoridad jerárquica suprema y no puede ser revocada por un Moderador de Comunidad.",
@@ -232,7 +241,7 @@ export const cancelSuspension: APIGatewayProxyHandler = async (event) => {
     }
 
     const orgMsgCount = await getOrgAppealMessageCount(companyId);
-    if (!auth.isAdmin && !body.force && orgMsgCount < 3) {
+    if (!auth.isAdmin && orgMsgCount < 3) {
       return jsonResponse(400, {
         error: `Se requieren al menos 3 mensajes de evidencia o justificación por parte de la organización en el chat de apelación para emitir dictamen final. (Mensajes actuales de la empresa: ${orgMsgCount}/3)`,
       });
@@ -299,7 +308,7 @@ export const cancelSuspension: APIGatewayProxyHandler = async (event) => {
       targetType: "ORGANIZACION",
       action: "REVOCACION_SUSPENSION_RF7",
       reason: `Suspensión revocada / Apelación aprobada: ${notes}`,
-      executorId: "MODERADOR",
+      executorId: callerId,
     });
 
     await broadcastAppealResolved(companyId, "CANCELLED", event);
@@ -350,16 +359,26 @@ export const confirmSuspension: APIGatewayProxyHandler = async (event) => {
         .send(new GetCommand({ TableName: tableName, Key: Keys.profile(companyId) }))
         .catch(() => ({ Item: null }));
       const profile = (profileCheck?.Item ?? null) as DynamoRecord | null;
-      if (profile?.revokedByRole === "ADMIN") {
+      const graceCheck = await docClient
+        .send(new GetCommand({ TableName: tableName, Key: Keys.suspension(companyId) }))
+        .catch(() => ({ Item: null }));
+      const grace = (graceCheck?.Item ?? null) as DynamoRecord | null;
+      const adminRoles = [
+        profile?.revokedByRole,
+        profile?.suspendedByRole,
+        profile?.dictamenByRole,
+        grace?.initiatedByRole,
+      ];
+      if (adminRoles.some((role) => role === "ADMIN")) {
         return jsonResponse(403, {
           error:
-            "Acceso denegado: Esta organización fue habilitada por un Administrador Central y no puede ser suspendida por un Moderador de Comunidad.",
+            "Acceso denegado: Esta organización fue habilitada o sancionada por un Administrador Central y no puede ser suspendida por un Moderador de Comunidad.",
         });
       }
     }
 
     const orgMsgCount = await getOrgAppealMessageCount(companyId);
-    if (!auth.isAdmin && orgMsgCount < 3 && !body.force) {
+    if (!auth.isAdmin && orgMsgCount < 3) {
       const profileRes = await docClient
         .send(new GetCommand({ TableName: tableName, Key: Keys.profile(companyId) }))
         .catch(() => ({ Item: null }));
@@ -381,13 +400,15 @@ export const confirmSuspension: APIGatewayProxyHandler = async (event) => {
         TableName: tableName,
         Key: Keys.profile(companyId),
         UpdateExpression:
-          "SET estatus = :st, estadoCuenta = :ec, bloqueada = :b, suspensionStatus = :ss, suspensionReason = :sr, dictamenByRole = :dbr, dictamenByUserId = :dbu, updatedAt = :u, GSI1PK = :gsiPk, GSI1SK = :gsiSk",
+          "SET estatus = :st, estadoCuenta = :ec, bloqueada = :b, suspensionStatus = :ss, suspensionReason = :sr, suspendedByRole = :sbr, suspendedByUserId = :sbu, dictamenByRole = :dbr, dictamenByUserId = :dbu, updatedAt = :u, GSI1PK = :gsiPk, GSI1SK = :gsiSk",
         ExpressionAttributeValues: {
           ":st": "Suspendida",
           ":ec": "SUSPENDIDA",
           ":b": true,
           ":ss": "SUSPENDED",
           ":sr": reason,
+          ":sbr": callerRole,
+          ":sbu": callerId,
           ":dbr": callerRole,
           ":dbu": callerId,
           ":u": timestamp,
@@ -513,7 +534,12 @@ const imageStr = (image: Record<string, unknown> | undefined, key: string): stri
 
 export const handleSuspensionExpiry = async (event: DynamoDBStreamEvent): Promise<void> => {
   for (const record of event.Records ?? []) {
+    // Only DynamoDB TTL deletions are expiry events. Manual deletes (e.g.
+    // approving an appeal or reactivating a vacancy) must never trigger the
+    // automatic suspension/deletion path.
     if (record.eventName !== "REMOVE") continue;
+    const principalId = record.userIdentity?.principalId;
+    if (principalId !== "dynamodb.amazonaws.com") continue;
     const oldImage = record.dynamodb?.OldImage as Record<string, unknown> | undefined;
     if (!oldImage) continue;
     const pk = imageStr(oldImage, "PK");

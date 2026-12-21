@@ -16,7 +16,7 @@ export function configureLogger(level: LogLevel): void {
 }
 
 const SENSITIVE_KEY_PATTERN =
-  /authorization|password|passwd|secret|token|cookie|api[_-]?key|credential/i;
+  /authorization|password|passwd|secret|token|cookie|api[_-]?key|credential|email|correo|telefono|phone|cvUrl|curriculum/i;
 
 /**
  * Deeply redacts sensitive values (tokens, passwords, authorization headers, cookies, API keys).
@@ -24,6 +24,9 @@ const SENSITIVE_KEY_PATTERN =
  */
 export function redact(value: unknown, depth = 0): unknown {
   if (depth > 4) return "[TRUNCATED]";
+  if (value instanceof Error) {
+    return { name: value.name, message: value.message };
+  }
   if (Array.isArray(value)) {
     return value.map((entry) => redact(entry, depth + 1));
   }
@@ -54,11 +57,11 @@ function write(
 ): void {
   if (LEVEL_PRIORITY[level] < LEVEL_PRIORITY[minimumLevel]) return;
   const payload = {
+    ...(redact({ ...context, ...meta }) as Record<string, unknown>),
     level,
     time: nowIso(),
     module,
     message,
-    ...(redact({ ...context, ...meta }) as Record<string, unknown>),
   };
   const line = JSON.stringify(payload);
   switch (level) {

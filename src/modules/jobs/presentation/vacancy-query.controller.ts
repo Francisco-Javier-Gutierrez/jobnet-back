@@ -22,14 +22,21 @@ const SUSPENSION_CACHE_TTL = 60 * 1000;
 
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : "Internal Server Error";
+const str = (value: unknown): string => (typeof value === "string" ? value : "");
 
 export const getJobs: APIGatewayProxyHandler = async (event) => {
   try {
     const queryParams = event?.queryStringParameters || {};
     const q = queryParams.q || queryParams.query || "";
     const modalidad = queryParams.modalidad || "";
-    const page = queryParams.page ? Number(queryParams.page) : undefined;
-    const limit = queryParams.limit ? Number(queryParams.limit) : undefined;
+    const pageRaw = queryParams.page ? Number(queryParams.page) : undefined;
+    const limitRaw = queryParams.limit ? Number(queryParams.limit) : undefined;
+    const page = pageRaw !== undefined && Number.isFinite(pageRaw) && pageRaw >= 1 ? Math.floor(pageRaw) : undefined;
+    const limit =
+      limitRaw !== undefined && Number.isFinite(limitRaw) && limitRaw >= 1
+        ? Math.min(Math.floor(limitRaw), 100)
+        : undefined;
+    const hasPaginationParam = Boolean(queryParams.page || queryParams.limit);
     const requestedCompanyId = queryParams.companyId || queryParams.empresaUuid || "";
 
     // Private view (own paused/hidden vacancies) is only granted to the owning organization, Admin/Moderator,
@@ -123,20 +130,23 @@ export const getJobs: APIGatewayProxyHandler = async (event) => {
     const items = vacanciesItems
       .map((item) => enrichJobItem(toVacancyInputItem(item)))
       .filter((j) => {
+        const estado = String(j.estado || "").toUpperCase();
         if (j.isDeleted) return false;
-        if (j.estado === "Eliminada") return false;
+        if (estado === "ELIMINADA") return false;
 
         // Organization specific view: allows viewing own active and paused vacancies
         if (companyIdParam) {
           if (j.empresaUuid !== companyIdParam) return false;
-          if (!includePaused && j.estado === "PAUSADA") return false;
+          if (!includePaused && estado === "PAUSADA") return false;
           return true;
         }
 
-        // Public searches: hide paused, closed, suspended and hidden vacancies
-        if (j.estado === "CERRADA") return false;
-        if (j.estado === "PAUSADA") return false;
-        if (j.estado === "SUSPENDIDA") return false;
+        // Public searches: hide paused, closed, suspended, under-review and hidden vacancies
+        if (j.banderaRevisionObligatoria || j.suspendida) return false;
+        if (estado === "CERRADA") return false;
+        if (estado === "PAUSADA") return false;
+        if (estado === "SUSPENDIDA") return false;
+        if (estado === "EVALUACION") return false;
         if (j.oculta) return false;
         if (suspendedCompanies.has(j.empresaUuid)) return false;
 
@@ -160,7 +170,7 @@ export const getJobs: APIGatewayProxyHandler = async (event) => {
       await evaluateAndTriggerVacancyExpirations(items);
     }
 
-    const hasSearchParams = Boolean(q || modalidad || page || limit);
+    const hasSearchParams = Boolean(q || modalidad || page || limit || hasPaginationParam);
     let pageItems = items;
     let paginationMeta: {
       total: number;
@@ -283,27 +293,60 @@ export const getJobById: APIGatewayProxyHandler = async (event) => {
       return jsonResponse(404, { error: "Job not found" });
     }
 
-    const likesList: string[] = [];
-    const bookmarksList: string[] = [];
+    const ownerId = str(metadataItem.empresaUuid) || str(metadataItem.companyId);
+    const isOwnerOrPrivileged =
+      legacyTestBypass ||
+      auth.isAdmin ||
+      auth.isModerator ||
+      (Boolean(auth.userId) && Boolean(ownerId) && auth.userId === ownerId);
+    const estado = (str(metadataItem.estado) || "ACTIVA").toUpperCase();
+    if (
+      !isOwnerOrPrivileged &&
+      (metadataItem.isDeleted === true ||
+        metadataItem.oculta === true ||
+        metadataItem.suspendida === true ||
+        metadataItem.banderaRevisionObligatoria === true ||
+        ["ELIMINADA", "EVALUACION", "SUSPENDIDA"].includes(estado))
+    ) {
+      return jsonResponse(404, { error: "Job not found" });
+    }
+
+    const allLikesList: string[] = [];
+    const allBookmarksList: string[] = [];
     const comments: DynamoRecord[] = [];
 
     for (const i of items) {
       const sk = typeof i.SK === "string" ? i.SK : "";
       if (sk.startsWith("LIKE#")) {
-        likesList.push(sk.replace("LIKE#", ""));
+        allLikesList.push(sk.replace("LIKE#", ""));
       } else if (sk.startsWith("BOOKMARK#")) {
-        bookmarksList.push(sk.replace("BOOKMARK#", ""));
+        allBookmarksList.push(sk.replace("BOOKMARK#", ""));
       } else if (sk.startsWith("COMMENT#")) {
+        const rawAuthor = typeof i.author === "string" ? i.author : "";
         comments.push({
           id: sk,
           parentId: i.parentId || null,
-          user: i.author || "Usuario",
+          // Legacy comments stored the commenter's email as author; never expose it.
+          user: rawAuthor && !rawAuthor.includes("@") ? rawAuthor : "Usuario",
           text: i.content || "",
           createdAt: i.createdAt || sk.replace("COMMENT#", ""),
           isDeleted: i.isDeleted || false,
         });
       }
     }
+
+    // Avoid exposing the full list of user IDs publicly; keep only the caller's own
+    // reaction so clients can still render their like/bookmark state.
+    const likesList = isOwnerOrPrivileged
+      ? allLikesList
+      : candidateId
+        ? allLikesList.filter((uid) => uid === candidateId)
+        : [];
+    const bookmarksList = isOwnerOrPrivileged
+      ? allBookmarksList
+      : candidateId
+        ? allBookmarksList.filter((uid) => uid === candidateId)
+        : [];
 
     metadataItem.likesList = likesList;
     metadataItem.bookmarksList = bookmarksList;

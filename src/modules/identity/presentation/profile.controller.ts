@@ -1,9 +1,11 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
-import { GetCommand, PutCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, PutCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { getEnv } from "../../../config/env";
 import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
 import { Keys, Prefix } from "../../../shared/db/keys";
+import { buildUpdateExpression } from "../../../shared/db/updates";
 import { jsonResponse, parseJsonBody, validateSchema } from "../../../shared/http";
+import { logger } from "../../../shared/logging";
 import { nowIso } from "../../../shared/time";
 import { safeIdSchema } from "../../../shared/validation";
 import type { AuthContext } from "../../../utils/authHelper";
@@ -17,6 +19,7 @@ type DynamoRecord = Record<string, unknown>;
 const env = getEnv();
 const docClient = getDocumentClient();
 const tableName = env.dynamodbTable;
+const log = logger.child({ module: "identity.profile" });
 
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
 const errorMessage = (error: unknown): string =>
@@ -32,22 +35,90 @@ export const isProfileOwner = (
 
   const callerLower = callerId.toLowerCase();
   const targetLower = targetId.toLowerCase();
-  const emailLower = auth.email?.toLowerCase();
   const usuarioUuid = str(profileItem?.usuarioUuid);
   const profileId = str(profileItem?.id);
   const linkedGoogleSub = str(profileItem?.linkedGoogleSub);
-  const profileEmail = str(profileItem?.email);
-  const profileCorreo = str(profileItem?.correo);
 
+  // Authorization is based strictly on immutable identifiers; matching emails are
+  // not proof of ownership (e.g. a federated identity with the same verified email).
   return (
     callerLower === targetLower ||
     (Boolean(usuarioUuid) && callerLower === usuarioUuid.toLowerCase()) ||
     (Boolean(profileId) && callerLower === profileId.toLowerCase()) ||
-    (Boolean(linkedGoogleSub) && callerLower === linkedGoogleSub.toLowerCase()) ||
-    (Boolean(emailLower) && Boolean(profileEmail) && emailLower === profileEmail.toLowerCase()) ||
-    (Boolean(emailLower) && Boolean(profileCorreo) && emailLower === profileCorreo.toLowerCase()) ||
-    (Boolean(emailLower) && emailLower === targetLower)
+    (Boolean(linkedGoogleSub) && callerLower === linkedGoogleSub.toLowerCase())
   );
+};
+
+const PUBLIC_PROFILE_EXCLUDED_FIELDS = [
+  "PK",
+  "SK",
+  "GSI1PK",
+  "GSI1SK",
+  "email",
+  "correo",
+  "telefono",
+  "phone",
+  "taxId",
+  "rfc",
+  "documentosAdicionales",
+  "documentosProfesionales",
+  "documentosCorporativos",
+  "documentoVerificacion",
+  "linkedGoogleSub",
+  "isFederated",
+  "origenRegistro",
+  "fechaVinculacion",
+  "suspensionStatus",
+  "suspensionReason",
+  "suspensionGracePeriodEnd",
+  "apelacionIniciada",
+  "bloqueada",
+  "fechaFinSuspension",
+  "revokedByRole",
+  "revokedByUserId",
+  "suspendedByRole",
+  "suspendedByUserId",
+  "dictamenByRole",
+  "dictamenByUserId",
+] as const;
+
+const PROFILE_LIST_EXCLUDED_FIELDS = [
+  "SK",
+  "GSI1PK",
+  "GSI1SK",
+  "cvUrl",
+  "cvPdfUrl",
+  "telefono",
+  "phone",
+  "taxId",
+  "rfc",
+  "documentosAdicionales",
+  "documentosProfesionales",
+  "documentosCorporativos",
+  "documentoVerificacion",
+  "suspensionStatus",
+  "suspensionReason",
+  "suspensionGracePeriodEnd",
+  "apelacionIniciada",
+  "bloqueada",
+  "fechaFinSuspension",
+  "revokedByRole",
+  "revokedByUserId",
+  "suspendedByRole",
+  "suspendedByUserId",
+  "dictamenByRole",
+  "dictamenByUserId",
+] as const;
+
+const stripFields = (
+  item: DynamoRecord,
+  fields: readonly string[],
+): DynamoRecord => {
+  const clone: DynamoRecord = { ...item };
+  for (const field of fields) {
+    delete clone[field];
+  }
+  return clone;
 };
 
 export const getProfile: APIGatewayProxyHandler = async (event) => {
@@ -67,9 +138,17 @@ export const getProfile: APIGatewayProxyHandler = async (event) => {
     if (!result.Item) {
       return jsonResponse(404, { error: "Profile not found" });
     }
-    return jsonResponse(200, enrichProfileItem(result.Item));
+    const auth = await extractAuthContext(event);
+    const canSeePrivate =
+      auth.isAdmin || auth.isModerator || isProfileOwner(auth, id, result.Item);
+    const enriched = enrichProfileItem(result.Item) as DynamoRecord;
+    return jsonResponse(
+      200,
+      canSeePrivate ? enriched : stripFields(enriched, PUBLIC_PROFILE_EXCLUDED_FIELDS),
+    );
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    log.error("Error fetching profile", { error: errorMessage(error) });
+    return jsonResponse(500, { error: "Error interno del servidor" });
   }
 };
 
@@ -86,14 +165,26 @@ const SYSTEM_PROFILE_FIELDS = [
 const NON_ADMIN_PROFILE_FIELDS = [
   ...SYSTEM_PROFILE_FIELDS,
   "tipoUsuario",
+  "role",
   "estadoCuenta",
+  "accountStatus",
+  "estatus",
+  "estatusVerificacion",
   "organizacionVerificada",
+  "organizationVerified",
+  "verificationStatus",
   "bloqueada",
   "fechaFinSuspension",
   "suspensionStatus",
   "suspensionReason",
   "suspensionGracePeriodEnd",
   "apelacionIniciada",
+  "revokedByRole",
+  "revokedByUserId",
+  "suspendedByRole",
+  "suspendedByUserId",
+  "dictamenByRole",
+  "dictamenByUserId",
   "linkedGoogleSub",
   "isFederated",
   "origenRegistro",
@@ -103,6 +194,10 @@ const NON_ADMIN_PROFILE_FIELDS = [
   "dominioCorporativo",
   "email",
   "correo",
+  "isAdmin",
+  "isModerator",
+  "sub",
+  "cognitoSub",
 ] as const;
 
 export const updateProfile: APIGatewayProxyHandler = async (event) => {
@@ -136,7 +231,7 @@ export const updateProfile: APIGatewayProxyHandler = async (event) => {
     const auth = await extractAuthContext(event);
     const isAdmin = auth.isAdmin;
     const isOwner = isProfileOwner(auth, id, existingItem);
-    if (!isOwner && !isAdmin && !auth.isModerator) {
+    if (!isOwner && !isAdmin) {
       return jsonResponse(403, { error: "Not authorized to update this profile" });
     }
 
@@ -154,6 +249,11 @@ export const updateProfile: APIGatewayProxyHandler = async (event) => {
       for (const field of NON_ADMIN_PROFILE_FIELDS) {
         delete safeBody[field];
       }
+      for (const key of Object.keys(safeBody)) {
+        if (key === "PK" || key === "SK" || key.startsWith("GSI")) {
+          delete safeBody[key];
+        }
+      }
       // Owners may request verification, but can never self-verify or set the
       // resulting moderation status directly.
       if (safeBody.estatusVerificacion === "En revisión") {
@@ -170,24 +270,52 @@ export const updateProfile: APIGatewayProxyHandler = async (event) => {
       }
     }
 
-    const updatedItem: DynamoRecord = {
-      ...baseItem,
-      ...safeBody,
-      PK: profileKey.PK,
-      SK: profileKey.SK,
-      fechaActualizacion: nowIso(),
+    const now = nowIso();
+    const roleForIndex =
+      str(updatedItemField(safeBody, baseItem, "tipoUsuario")) || "UNKNOWN";
+    const statusForIndex =
+      str(updatedItemField(safeBody, baseItem, "estadoCuenta")) || "ACTIVO";
+    const indexFields = {
       GSI1PK: Prefix.PROFILE_INDEX,
-      GSI1SK: `ROLE#${str(updatedItemField(safeBody, baseItem, "tipoUsuario")) || "UNKNOWN"}#STATUS#${
-        str(updatedItemField(safeBody, baseItem, "estadoCuenta")) || "ACTIVO"
-      }`,
+      GSI1SK: `ROLE#${roleForIndex}#STATUS#${statusForIndex}`,
     };
 
-    await docClient.send(
-      new PutCommand({
-        TableName: tableName,
-        Item: updatedItem,
-      }),
-    );
+    let updatedItem: DynamoRecord;
+    if (existingItem) {
+      // Partial update: never overwrite moderation/verification attributes with a
+      // stale snapshot read before the write.
+      const updateFields: DynamoRecord = {
+        ...safeBody,
+        ...indexFields,
+        fechaActualizacion: now,
+      };
+      const updateParts = buildUpdateExpression(updateFields);
+      await docClient.send(
+        new UpdateCommand({
+          TableName: tableName,
+          Key: profileKey,
+          UpdateExpression: updateParts.UpdateExpression,
+          ExpressionAttributeNames: updateParts.ExpressionAttributeNames,
+          ExpressionAttributeValues: updateParts.ExpressionAttributeValues,
+        }),
+      );
+      updatedItem = { ...existingItem, ...updateFields };
+    } else {
+      updatedItem = {
+        ...baseItem,
+        ...safeBody,
+        ...indexFields,
+        PK: profileKey.PK,
+        SK: profileKey.SK,
+        fechaActualizacion: now,
+      };
+      await docClient.send(
+        new PutCommand({
+          TableName: tableName,
+          Item: updatedItem,
+        }),
+      );
+    }
 
     if (
       body.estatusVerificacion === "En revisión" &&
@@ -240,7 +368,7 @@ export const listProfiles: APIGatewayProxyHandler = async (event) => {
 
     const profiles: DynamoRecord[] = ((result.Items ?? []) as DynamoRecord[]).map((item) => {
       const enriched = enrichProfileItem(item) as DynamoRecord;
-      return enriched;
+      return stripFields(enriched, PROFILE_LIST_EXCLUDED_FIELDS);
     });
 
     let filteredProfiles = profiles;
@@ -249,7 +377,6 @@ export const listProfiles: APIGatewayProxyHandler = async (event) => {
       filteredProfiles = profiles.filter((profile) => {
         const fields = [
           "nombre",
-          "email",
           "titular",
           "tituloProfesional",
           "titularProfesional",
@@ -261,6 +388,7 @@ export const listProfiles: APIGatewayProxyHandler = async (event) => {
 
     return jsonResponse(200, filteredProfiles);
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    log.error("Error listing profiles", { error: errorMessage(error) });
+    return jsonResponse(500, { error: "Error interno del servidor" });
   }
 };

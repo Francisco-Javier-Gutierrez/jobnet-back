@@ -67,8 +67,10 @@ describe("posts interactions handlers", () => {
 
     it("should like and unlike post", async () => {
       // 1. Like
-      mockDynamoSend.mockResolvedValueOnce({ Item: null });
-      mockDynamoSend.mockResolvedValueOnce({});
+      mockDynamoSend.mockResolvedValueOnce({ Item: { PK: "POST#p-1", SK: "METADATA" } }); // target Get
+      mockDynamoSend.mockResolvedValueOnce({ Item: null }); // reaction Get
+      mockDynamoSend.mockResolvedValueOnce({}); // Put
+      mockDynamoSend.mockResolvedValueOnce({}); // counter Update
       const res1 = await toggleLikePost(
         {
           pathParameters: { id: "p-1" },
@@ -81,8 +83,10 @@ describe("posts interactions handlers", () => {
       expect(JSON.parse(res1.body).liked).toBe(true);
 
       // 2. Unlike
-      mockDynamoSend.mockResolvedValueOnce({ Item: { PK: "POST#p-1" } });
-      mockDynamoSend.mockResolvedValueOnce({});
+      mockDynamoSend.mockResolvedValueOnce({ Item: { PK: "POST#p-1", SK: "METADATA" } }); // target Get
+      mockDynamoSend.mockResolvedValueOnce({ Item: { PK: "POST#p-1", SK: "LIKE#u-1" } }); // reaction Get
+      mockDynamoSend.mockResolvedValueOnce({}); // Delete
+      mockDynamoSend.mockResolvedValueOnce({}); // counter Update
       const res2 = await toggleLikePost(
         {
           pathParameters: { id: "p-1" },
@@ -93,6 +97,19 @@ describe("posts interactions handlers", () => {
       );
       expect(res2.statusCode).toBe(200);
       expect(JSON.parse(res2.body).liked).toBe(false);
+    });
+
+    it("should return 404 when liking a nonexistent post", async () => {
+      mockDynamoSend.mockResolvedValueOnce({ Item: null });
+      const res = await toggleLikePost(
+        {
+          pathParameters: { id: "p-missing" },
+          body: JSON.stringify({ userUuid: "u-1" }),
+        } as any,
+        {} as any,
+        () => {},
+      );
+      expect(res.statusCode).toBe(404);
     });
 
     it("should return 500 on database error", async () => {
@@ -123,7 +140,7 @@ describe("posts interactions handlers", () => {
     });
 
     it("should add comment successfully", async () => {
-      mockDynamoSend.mockResolvedValueOnce({});
+      mockDynamoSend.mockResolvedValueOnce({ Item: { PK: "POST#p-1", SK: "METADATA" } }); // target Get
 
       const res = await addCommentPost(
         {
@@ -292,7 +309,9 @@ describe("posts interactions handlers", () => {
 
     it("should toggle bookmark on and off", async () => {
       // 1. Bookmark on
+      mockDynamoSend.mockResolvedValueOnce({ Item: { PK: "POST#p-1", SK: "METADATA" } });
       mockDynamoSend.mockResolvedValueOnce({ Item: null });
+      mockDynamoSend.mockResolvedValueOnce({});
       mockDynamoSend.mockResolvedValueOnce({});
       const res1 = await toggleBookmarkPost(
         {
@@ -306,7 +325,9 @@ describe("posts interactions handlers", () => {
       expect(JSON.parse(res1.body).bookmarked).toBe(true);
 
       // 2. Bookmark off
-      mockDynamoSend.mockResolvedValueOnce({ Item: { PK: "POST#p-1" } });
+      mockDynamoSend.mockResolvedValueOnce({ Item: { PK: "POST#p-1", SK: "METADATA" } });
+      mockDynamoSend.mockResolvedValueOnce({ Item: { PK: "POST#p-1", SK: "BOOKMARK#u-1" } });
+      mockDynamoSend.mockResolvedValueOnce({});
       mockDynamoSend.mockResolvedValueOnce({});
       const res2 = await toggleBookmarkPost(
         {

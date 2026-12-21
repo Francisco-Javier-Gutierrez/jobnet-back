@@ -19,17 +19,26 @@ export async function handler(event: WebSocketRouterEvent): Promise<WsResponse> 
   const connectionId = event.requestContext?.connectionId;
   log.info("Handling WebSocket route", { routeKey: routeKey || "$default", connectionId });
 
-  switch (routeKey) {
-    case "$connect":
-      return handleConnect(event);
-    case "$disconnect":
-      return handleDisconnect(event);
-    case "sendMessage":
-      return sendMessage(event);
-    case "$default":
-      return handleDefaultRoute();
-    default:
-      return handleDefaultRoute();
+  try {
+    switch (routeKey) {
+      case "$connect":
+        return await handleConnect(event);
+      case "$disconnect":
+        return await handleDisconnect(event);
+      case "sendMessage":
+        return await sendMessage(event);
+      case "$default":
+        return await handleDefaultRoute();
+      default:
+        return await handleDefaultRoute();
+    }
+  } catch (error: unknown) {
+    log.error("Unhandled WebSocket route error", {
+      routeKey: routeKey || "$default",
+      connectionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { statusCode: 500, body: "Internal error" };
   }
 }
 

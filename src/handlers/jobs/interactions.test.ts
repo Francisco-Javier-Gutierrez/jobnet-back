@@ -77,8 +77,10 @@ describe("jobs interactions handlers", () => {
     });
 
     it("should like job if not previously liked", async () => {
-      mockDynamoSend.mockResolvedValueOnce({ Item: null }); // GetCommand
+      mockDynamoSend.mockResolvedValueOnce({ Item: { PK: "VACANCY#job-1", SK: "METADATA" } }); // target Get
+      mockDynamoSend.mockResolvedValueOnce({ Item: null }); // reaction Get
       mockDynamoSend.mockResolvedValueOnce({}); // PutCommand
+      mockDynamoSend.mockResolvedValueOnce({}); // counter Update
 
       const res = await toggleLikeJob(
         {
@@ -93,8 +95,10 @@ describe("jobs interactions handlers", () => {
     });
 
     it("should unlike job if already liked", async () => {
-      mockDynamoSend.mockResolvedValueOnce({ Item: { PK: "VACANCY#job-1" } }); // GetCommand
+      mockDynamoSend.mockResolvedValueOnce({ Item: { PK: "VACANCY#job-1", SK: "METADATA" } }); // target Get
+      mockDynamoSend.mockResolvedValueOnce({ Item: { PK: "VACANCY#job-1", SK: "LIKE#u1" } }); // reaction Get
       mockDynamoSend.mockResolvedValueOnce({}); // DeleteCommand
+      mockDynamoSend.mockResolvedValueOnce({}); // counter Update
 
       const res = await toggleLikeJob(
         {
@@ -136,7 +140,7 @@ describe("jobs interactions handlers", () => {
     });
 
     it("should add comment successfully", async () => {
-      mockDynamoSend.mockResolvedValueOnce({});
+      mockDynamoSend.mockResolvedValueOnce({ Item: { PK: "VACANCY#job-1", SK: "METADATA" } });
 
       const res = await addCommentJob(
         {
@@ -301,7 +305,9 @@ describe("jobs interactions handlers", () => {
 
     it("should toggle bookmark on and off", async () => {
       // 1. Bookmark on
+      mockDynamoSend.mockResolvedValueOnce({ Item: { PK: "VACANCY#job-1", SK: "METADATA" } });
       mockDynamoSend.mockResolvedValueOnce({ Item: null });
+      mockDynamoSend.mockResolvedValueOnce({});
       mockDynamoSend.mockResolvedValueOnce({});
       const res1 = await toggleBookmarkJob(
         {
@@ -315,7 +321,9 @@ describe("jobs interactions handlers", () => {
       expect(JSON.parse(res1.body).bookmarked).toBe(true);
 
       // 2. Bookmark off
-      mockDynamoSend.mockResolvedValueOnce({ Item: { PK: "VACANCY#job-1" } });
+      mockDynamoSend.mockResolvedValueOnce({ Item: { PK: "VACANCY#job-1", SK: "METADATA" } });
+      mockDynamoSend.mockResolvedValueOnce({ Item: { PK: "VACANCY#job-1", SK: "BOOKMARK#u1" } });
+      mockDynamoSend.mockResolvedValueOnce({});
       mockDynamoSend.mockResolvedValueOnce({});
       const res2 = await toggleBookmarkJob(
         {

@@ -2,6 +2,7 @@ import webpush from "web-push";
 import crypto from "crypto";
 import { QueryCommand, PutCommand, DeleteCommand, GetCommand } from "@aws-sdk/lib-dynamodb";
 import { docClient, tableName } from "../handlers/profile/common";
+import { newId } from "../shared/ids";
 import { parseUserAgent } from "../modules/notifications/application/user-agent";
 export { parseUserAgent };
 
@@ -229,7 +230,7 @@ export async function createUserNotification({
   extra = {},
 }: CreateNotificationParams): Promise<string> {
   const timestamp = new Date().toISOString();
-  const notifId = Math.random().toString(36).substring(2, 15);
+  const notifId = newId();
   const truncatedMessage =
     message && message.length > 120 ? message.substring(0, 117) + "..." : message;
 
@@ -238,6 +239,7 @@ export async function createUserNotification({
       new PutCommand({
         TableName: tableName,
         Item: {
+          ...extra,
           PK: `USER#${userId}`,
           SK: `NOTIFICATION#${timestamp}#${notifId}`,
           id: notifId,
@@ -247,7 +249,6 @@ export async function createUserNotification({
           url: url || "/notifications",
           createdAt: timestamp,
           read: false,
-          ...extra,
         },
       }),
     );

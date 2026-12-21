@@ -14,7 +14,12 @@ const createSchema = z.object({
     .regex(/^[^#]+$/, "Invalid catalog item id")
     .optional(),
   name: z.string().trim().min(1, "Missing required fields 'name' and 'category'").max(150),
-  category: z.string().trim().min(1, "Missing required fields 'name' and 'category'").max(100),
+  category: z
+    .string()
+    .trim()
+    .min(1, "Missing required fields 'name' and 'category'")
+    .max(100)
+    .regex(/^[^#]+$/, "Invalid catalog category"),
 });
 
 const updateSchema = z.object({
@@ -107,9 +112,13 @@ export const deleteCatalogItem: APIGatewayProxyHandler = async (event) => {
       return fail(400, "VALIDATION_ERROR", "Invalid catalog item id");
     }
 
-    await useCases.remove(id);
+    const removed = await useCases.remove(id);
+    if (!removed) {
+      return fail(404, "NOT_FOUND", "Catalog item not found");
+    }
     return ok({ success: true });
   } catch (error: unknown) {
     return jsonResponse(500, { error: errorMessage(error) });
   }
 };
+

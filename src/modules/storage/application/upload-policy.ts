@@ -105,12 +105,12 @@ export function validateUploadRequest(input: UploadRequestInput): UploadValidati
   if (/[\\/]|\.\.|\0/.test(rawFilename)) {
     return { ok: false, error: "Nombre de archivo inválido." };
   }
+  if (!rawFilename || rawFilename.length > 255) {
+    return { ok: false, error: "El nombre de archivo es inválido o excede 255 caracteres." };
+  }
 
   const filename = rawFilename.replace(/[^a-zA-Z0-9._()\- ]/g, "_");
   const contentType = input.contentType?.trim().toLowerCase() || undefined;
-  if (contentType && !ALLOWED_CONTENT_TYPES.has(contentType)) {
-    return { ok: false, error: "Tipo de contenido (contentType) no permitido." };
-  }
 
   const parts = filename.toLowerCase().split(".");
   const finalExt = parts[parts.length - 1] ?? "";
@@ -121,7 +121,7 @@ export function validateUploadRequest(input: UploadRequestInput): UploadValidati
     if (contentType === "image/svg+xml" || finalExt === "svg") {
       return {
         ok: false,
-        error: "Los archivos SVG no están permitidos por motivos de seguridad.",
+        error: "Tipo de contenido no permitido: los archivos SVG no están permitidos por motivos de seguridad.",
       };
     }
     if (parts.length > 2) {
@@ -135,6 +135,23 @@ export function validateUploadRequest(input: UploadRequestInput): UploadValidati
         }
       }
     }
+  }
+
+  if (parts.length < 2 || !/^[a-z0-9]{1,10}$/.test(finalExt)) {
+    return {
+      ok: false,
+      error: "El nombre de archivo debe incluir una extensión válida (ej. cv.pdf, foto.png).",
+    };
+  }
+
+  if (!contentType) {
+    return {
+      ok: false,
+      error: "El tipo de contenido (contentType) es requerido.",
+    };
+  }
+  if (!ALLOWED_CONTENT_TYPES.has(contentType)) {
+    return { ok: false, error: "Tipo de contenido (contentType) no permitido." };
   }
 
   if ((folder === "chat" || folder === "appeal") && !CHAT_ALLOWED_EXTENSIONS.has(finalExt)) {
@@ -208,13 +225,14 @@ export interface StorageActor {
 /**
  * Folder-level ownership policy:
  * - public folders (avatars/logos/posts/jobs/general): any authenticated user
- * - resumes: owner, recruiters (ORGANIZACION) or privileged
+ * - resumes: owner or privileged (ORGANIZACION access additionally requires an
+ *   application relationship, enforced by the uploads controller)
  * - personal/corporate documents: owner or privileged only
- * - chat/appeal/support: any authenticated user for now (full participation check lands in F7)
+ * - chat/appeal/support: authenticated participants (transport-level access)
  */
 export function canReadStoredUpload(folder: string, ownerId: string, actor: StorageActor): boolean {
   if (PUBLIC_FOLDERS.has(folder) || PARTICIPANT_FOLDERS.has(folder)) return true;
   if (actor.isAdmin || actor.isModerator) return true;
   if (actor.userId === ownerId) return true;
-  return folder === "resumes" && actor.role === "ORGANIZACION";
+  return false;
 }

@@ -1,6 +1,8 @@
 import { parseJsonBody } from "../../../shared/http";
+import { Keys } from "../../../shared/db/keys";
 import { logger } from "../../../shared/logging";
 import { chatService } from "../application/chat.service";
+import { WsConnectionRepository } from "../infrastructure/ws-connection.repository";
 import type { WsEvent, WsResponse } from "./ws-event";
 
 interface WsMessageBody {
@@ -22,6 +24,7 @@ interface WsMessageBody {
 }
 
 const log = logger.child({ module: "messaging.ws-controller" });
+const connections = new WsConnectionRepository();
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
@@ -31,14 +34,43 @@ const wsJson = (statusCode: number, payload: unknown): WsResponse => ({
   body: JSON.stringify(payload),
 });
 
+/**
+ * Resolves the sender identity for `sendMessage`.
+ * API Gateway only invokes the REQUEST authorizer on `$connect`, so subsequent
+ * route events do not carry `requestContext.authorizer` in production. In that
+ * case we recover the identity persisted at `$connect` from the connection record.
+ */
+async function resolveSenderIdentity(
+  event: WsEvent,
+  connectionId: string | undefined,
+): Promise<{ senderId: string; senderRole: string }> {
+  const authorizer = event.requestContext?.authorizer;
+  let senderId =
+    authorizer?.principalId || authorizer?.lambda?.principalId || authorizer?.sub || "";
+  let senderRole = str(authorizer?.role || authorizer?.lambda?.role).toUpperCase();
+
+  if (!senderId) {
+    if (!connectionId) return { senderId: "", senderRole: "" };
+    const connection = await connections.get<Record<string, unknown>>(
+      Keys.wsConnection(connectionId),
+    );
+    if (!connection) return { senderId: "", senderRole: "" };
+    senderId = str(connection.userId);
+    senderRole = (
+      str(connection.role) || (connection.isModerator === true ? "MODERATOR" : "")
+    ).toUpperCase();
+  }
+  return { senderId, senderRole };
+}
+
 export async function sendMessage(event: WsEvent): Promise<WsResponse> {
   const connectionId = event.requestContext?.connectionId;
-  const authorizer = event.requestContext?.authorizer;
-  const senderId =
-    authorizer?.principalId || authorizer?.lambda?.principalId || authorizer?.sub || "anonymous";
-  const senderRole = str(authorizer?.role).toUpperCase();
 
   try {
+    const { senderId, senderRole } = await resolveSenderIdentity(event, connectionId);
+    if (!senderId) {
+      return wsJson(401, { error: "Unauthorized: conexión WebSocket no autenticada" });
+    }
     const parsed = parseJsonBody<WsMessageBody>(event.body);
     if (!parsed.success) return { statusCode: 400, body: "Invalid JSON body" };
     const body = parsed.data;
@@ -153,6 +185,6 @@ export async function sendMessage(event: WsEvent): Promise<WsResponse> {
     return wsJson(200, { success: true, message: result.item });
   } catch (error: unknown) {
     log.error("Error sending WebSocket message", { error: errorMessage(error) });
-    return { statusCode: 500, body: `Error: ${errorMessage(error)}` };
+    return { statusCode: 500, body: "Internal error" };
   }
 }
