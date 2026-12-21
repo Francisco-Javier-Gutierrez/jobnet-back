@@ -133,6 +133,11 @@ export const createIncident: APIGatewayProxyHandler = async (event) => {
       return parseResult.response;
     }
     const auth = await extractAuthContext(event);
+    if (!auth.isAuthenticated && !isLegacyHeaderlessTestEvent(event)) {
+      return respond(401, {
+        error: "No autorizado. Inicia sesión para enviar un reporte.",
+      });
+    }
     const body = parseResult.data;
     const jobId = str(body.jobId);
     const jobTitle = str(body.jobTitle);

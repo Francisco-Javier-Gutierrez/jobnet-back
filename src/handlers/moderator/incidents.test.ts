@@ -132,6 +132,19 @@ describe("moderator incidents handlers", () => {
       expect(JSON.parse(response.body).error).toBe("Missing body parameter 'reason'");
     });
 
+    it("should reject unauthenticated requests that include headers", async () => {
+      const event = {
+        headers: {},
+        body: JSON.stringify({
+          jobId: "job-1",
+          reason: "Reporte anónimo malicioso",
+        }),
+      } as any;
+      const response = await createIncident(event, {} as any, () => {});
+      expect(response.statusCode).toBe(401);
+      expect(mockDynamoSend).not.toHaveBeenCalled();
+    });
+
     it("should create incident successfully without triggering auto-evaluation if < 5 reports", async () => {
       mockDynamoSend.mockResolvedValueOnce({}); // PutCommand incident
       mockDynamoSend.mockResolvedValueOnce({
