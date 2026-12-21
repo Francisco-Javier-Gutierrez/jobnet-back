@@ -1,7 +1,6 @@
-import { QueryCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
+import { QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { docClient, tableName } from "../handlers/moderator/common";
-import { newId } from "../shared/ids";
-import { sendPushToUser } from "./webPushService";
+import { notificationService } from "../modules/notifications/application/notification.service";
 
 export interface ModeratorNotificationPayload {
   title: string;
@@ -18,7 +17,6 @@ export interface ModeratorNotificationPayload {
 export async function notifyAllModerators(
   payload: ModeratorNotificationPayload,
 ): Promise<string[]> {
-  const timestamp = new Date().toISOString();
   const notifiedModeratorIds: string[] = [];
 
   try {
@@ -63,37 +61,18 @@ export async function notifyAllModerators(
 
     // 2. Dispatch In-app notification & Web Push to each moderator
     for (const modId of uniqueModeratorMap.keys()) {
-      const notifId = newId();
-      const notifItem = {
-        PK: `USER#${modId}`,
-        SK: `NOTIFICATION#${timestamp}#${notifId}`,
-        id: notifId,
-        type: payload.type,
-        title: payload.title,
-        message: payload.message,
-        url: payload.url || "/mod/support",
-        createdAt: timestamp,
-        read: false,
-        ...(payload.data || {}),
-      };
-
       try {
-        await docClient.send(
-          new PutCommand({
-            TableName: tableName,
-            Item: notifItem,
-          }),
-        );
-
-        // Web push dispatch (fire & forget to avoid slowing down request)
-        sendPushToUser(modId, {
+        const notifId = await notificationService.create({
+          userId: modId,
           title: payload.title,
-          body: payload.message,
+          message: payload.message,
+          type: payload.type,
           url: payload.url || "/mod/support",
-          data: { type: payload.type, ...(payload.data || {}) },
-        }).catch((e) => console.warn(`Failed to push to mod ${modId}:`, e));
-
-        notifiedModeratorIds.push(modId);
+          extra: payload.data || {},
+        });
+        if (notifId) {
+          notifiedModeratorIds.push(modId);
+        }
       } catch (err) {
         console.error(`Error saving notification for moderator ${modId}:`, err);
       }

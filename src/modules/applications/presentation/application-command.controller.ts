@@ -13,7 +13,7 @@ import { extractAuthContext } from "../../../utils/authHelper";
 import type { CandidateRankingInput } from "../../../utils/deepseekService";
 import { rankCandidatesForVacancyWithDeepSeek } from "../../../utils/deepseekService";
 import { sendStyledJobNetEmail } from "../../../utils/emailTemplate";
-import { sendPushToUser } from "../../../utils/webPushService";
+import { notificationService } from "../../notifications/application/notification.service";
 import {
   buildApplicationHiredEmail,
   buildApplicationInContactEmail,
@@ -262,34 +262,14 @@ export const updateApplicationStatus: APIGatewayProxyHandler = async (event) => 
     }
 
     if (notifTitle && notifMessage) {
-      const notifId = newId();
-      await docClient.send(
-        new PutCommand({
-          TableName: tableName,
-          Item: {
-            ...Keys.notification(candidateId, updatedAt, notifId),
-            id: notifId,
-            type: "APPLICATION_UPDATE",
-            title: notifTitle,
-            message: notifMessage,
-            jobId,
-            url: "/candidate/my-applications",
-            createdAt: updatedAt,
-            read: false,
-          },
-        }),
-      );
-
-      try {
-        await sendPushToUser(candidateId, {
-          title: notifTitle,
-          body: notifMessage,
-          url: "/candidate/my-applications",
-          data: { jobId, type: "APPLICATION_UPDATE" },
-        });
-      } catch (err) {
-        log.error("Error sending application update push", { error: String(err) });
-      }
+      await notificationService.create({
+        userId: candidateId,
+        type: "APPLICATION_UPDATE",
+        title: notifTitle,
+        message: notifMessage,
+        url: "/candidate/my-applications",
+        extra: { jobId },
+      });
     }
 
     return jsonResponse(200, { jobId, candidateId, status, updatedAt });

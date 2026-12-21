@@ -9,8 +9,8 @@ import {
   getSupportConversationLock,
   isSupportTicketClosedStatus,
 } from "../../../utils/supportLock";
-import { sendPushToUser } from "../../../utils/webPushService";
 import { notifyAllModerators } from "../../../utils/moderatorNotifier";
+import { NotificationService } from "../../notifications/application/notification.service";
 import { webSocketBroadcaster } from "./ws-broadcaster";
 import type { WebSocketBroadcaster, WsEventContext } from "./ws-broadcaster";
 import { chatService } from "./chat.service";
@@ -121,6 +121,7 @@ export class SupportTicketService {
   private readonly broadcaster: WebSocketBroadcaster;
   private readonly chat: ChatService;
   private readonly uploadAccess: UploadAccessService;
+  private readonly notifications: NotificationService;
 
   constructor(deps: Partial<SupportTicketServiceDeps> = {}) {
     const defaults = getRepositoryDeps();
@@ -129,6 +130,10 @@ export class SupportTicketService {
     this.broadcaster = deps.broadcaster ?? webSocketBroadcaster;
     this.chat = deps.chat ?? chatService;
     this.uploadAccess = new UploadAccessService({
+      client: this.client,
+      tableName: this.tableName,
+    });
+    this.notifications = new NotificationService({
       client: this.client,
       tableName: this.tableName,
     });
@@ -525,7 +530,6 @@ export class SupportTicketService {
 
     const ticketUserId = str(ticket.userId);
     const ticketSubject = str(ticket.subject);
-    const notifId = newId();
     const notifTitle = input.blocked
       ? "Conversación de Soporte Bloqueada 🔒"
       : "Conversación de Soporte Habilitada 🔓";
@@ -534,45 +538,17 @@ export class SupportTicketService {
           input.reason ? ` Motivo: ${input.reason}` : ""
         }`
       : `Moderación habilitó nuevamente las respuestas en tu ticket "${ticketSubject}".`;
+    const blockNotifType = input.blocked
+      ? "SUPPORT_TICKET_BLOCKED"
+      : "SUPPORT_TICKET_UNBLOCKED";
 
-    await this.client
-      .send(
-        new PutCommand({
-          TableName: this.tableName,
-          Item: {
-            ...Keys.user(ticketUserId),
-            ...Keys.notification(ticketUserId, timestamp, notifId),
-            id: notifId,
-            type: input.blocked ? "SUPPORT_TICKET_BLOCKED" : "SUPPORT_TICKET_UNBLOCKED",
-            title: notifTitle,
-            message: notifBody,
-            ticketId: input.ticketId,
-            url: "/support",
-            createdAt: timestamp,
-            read: false,
-          },
-        }),
-      )
-      .catch((err: unknown) => {
-        log.warn("Failed to create support block notification", {
-          ticketId: input.ticketId,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      });
-
-    await sendPushToUser(ticketUserId, {
+    await this.notifications.create({
+      userId: ticketUserId,
       title: notifTitle,
-      body: notifBody,
+      message: notifBody,
+      type: blockNotifType,
       url: "/support",
-      data: {
-        type: input.blocked ? "SUPPORT_TICKET_BLOCKED" : "SUPPORT_TICKET_UNBLOCKED",
-        ticketId: input.ticketId,
-      },
-    }).catch((err: unknown) => {
-      log.warn("Failed to push support block state", {
-        ticketId: input.ticketId,
-        error: err instanceof Error ? err.message : String(err),
-      });
+      extra: { ticketId: input.ticketId },
     });
 
     await this.broadcastTicketEvent(
@@ -644,35 +620,13 @@ export class SupportTicketService {
 
     const ticketUserId = str(ticket.userId);
     const ticketSubject = str(ticket.subject);
-    const notifId = newId();
-    await this.client.send(
-      new PutCommand({
-        TableName: this.tableName,
-        Item: {
-          ...Keys.user(ticketUserId),
-          ...Keys.notification(ticketUserId, timestamp, notifId),
-          id: notifId,
-          type: "SUPPORT_TICKET_RESOLVED",
-          title: "Ticket de Soporte Resuelto ✅",
-          message: `Tu ticket "${ticketSubject}" ha sido marcado como Resuelto: "${input.notes}".`,
-          ticketId: input.ticketId,
-          url: "/support",
-          createdAt: timestamp,
-          read: false,
-        },
-      }),
-    );
-
-    await sendPushToUser(ticketUserId, {
+    await this.notifications.create({
+      userId: ticketUserId,
       title: "Ticket de Soporte Resuelto ✅",
-      body: `Tu reporte "${ticketSubject}" ha sido resuelto.`,
+      message: `Tu ticket "${ticketSubject}" ha sido marcado como Resuelto: "${input.notes}".`,
+      type: "SUPPORT_TICKET_RESOLVED",
       url: "/support",
-      data: { type: "SUPPORT_TICKET_RESOLVED", ticketId: input.ticketId },
-    }).catch((err: unknown) => {
-      log.warn("Failed to push resolution", {
-        ticketId: input.ticketId,
-        error: err instanceof Error ? err.message : String(err),
-      });
+      extra: { ticketId: input.ticketId },
     });
 
     const resolutionMsgId = newId();
