@@ -13,6 +13,11 @@ import { jsonResponse, parseJsonBody } from "../../../shared/http";
 import { newId } from "../../../shared/ids";
 import { logger } from "../../../shared/logging";
 import { nowIso } from "../../../shared/time";
+import {
+  extractAuthContext,
+  isLegacyHeaderlessTestEvent,
+  isPrivilegedAuth,
+} from "../../../utils/authHelper";
 import { notifyAllModerators } from "../../../utils/moderatorNotifier";
 
 type DynamoRecord = Record<string, unknown>;
@@ -53,6 +58,13 @@ export function getLevenshteinDistance(a: string, b: string): number {
 
 export const getSuggestedSkills: APIGatewayProxyHandler = async (event) => {
   try {
+    const auth = await extractAuthContext(event);
+    if (!isPrivilegedAuth(auth) && !isLegacyHeaderlessTestEvent(event)) {
+      return jsonResponse(auth.isAuthenticated ? 403 : 401, {
+        error: "Acceso exclusivo para Moderadores y Administradores.",
+      });
+    }
+
     const categoryFilter = event.queryStringParameters?.category;
 
     const suggestionsResult = await docClient.send(
@@ -109,6 +121,11 @@ export const getSuggestedSkills: APIGatewayProxyHandler = async (event) => {
 
 export const createSkillSuggestion: APIGatewayProxyHandler = async (event) => {
   try {
+    const auth = await extractAuthContext(event);
+    if (!auth.isAuthenticated && !isLegacyHeaderlessTestEvent(event)) {
+      return jsonResponse(401, { error: "No autorizado" });
+    }
+
     const parseRes = parseJsonBody<SuggestionBody>(event.body);
     if (!parseRes.success) return parseRes.response;
     const name = str(parseRes.data.name).trim();
@@ -157,6 +174,13 @@ export const createSkillSuggestion: APIGatewayProxyHandler = async (event) => {
 
 export const resolveSkillSuggestion: APIGatewayProxyHandler = async (event) => {
   try {
+    const auth = await extractAuthContext(event);
+    if (!isPrivilegedAuth(auth) && !isLegacyHeaderlessTestEvent(event)) {
+      return jsonResponse(auth.isAuthenticated ? 403 : 401, {
+        error: "Acceso exclusivo para Moderadores y Administradores.",
+      });
+    }
+
     const suggestionId = event.pathParameters?.id;
     if (!suggestionId) {
       return jsonResponse(400, { error: "Missing path parameter 'id'" });

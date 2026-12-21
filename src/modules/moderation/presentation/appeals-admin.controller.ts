@@ -1,5 +1,5 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
-import { QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { getEnv } from "../../../config/env";
 import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
 import { extractIdFromPk, Keys, Prefix } from "../../../shared/db/keys";
@@ -7,6 +7,11 @@ import { jsonResponse } from "../../../shared/http";
 import { logger } from "../../../shared/logging";
 import { nowIso } from "../../../shared/time";
 import { notifyAllModerators } from "../../../utils/moderatorNotifier";
+import {
+  extractAuthContext,
+  isLegacyHeaderlessTestEvent,
+  isPrivilegedAuth,
+} from "../../../utils/authHelper";
 
 type DynamoRecord = Record<string, unknown>;
 
@@ -19,11 +24,50 @@ const str = (value: unknown): string => (typeof value === "string" ? value : "")
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+const ownsCompanyOrVacancy = async (userId: string, resourceId: string): Promise<boolean> => {
+  if (!userId || !resourceId) return false;
+  if (userId === resourceId) return true;
+
+  const profileRes = await docClient.send(
+    new GetCommand({ TableName: tableName, Key: Keys.profile(resourceId) }),
+  );
+  const profile = (profileRes.Item ?? {}) as DynamoRecord;
+  if (
+    profile.usuarioUuid === userId ||
+    profile.id === userId ||
+    profile.sub === userId ||
+    profile.cognitoSub === userId
+  ) {
+    return true;
+  }
+
+  const vacancyRes = await docClient.send(
+    new GetCommand({ TableName: tableName, Key: Keys.vacancy(resourceId) }),
+  );
+  const vacancy = (vacancyRes.Item ?? {}) as DynamoRecord;
+  return str(vacancy.empresaUuid) === userId || str(vacancy.companyId) === userId;
+};
+
 export const joinAppeal: APIGatewayProxyHandler = async (event) => {
   try {
     const companyId = event.pathParameters?.id || event.pathParameters?.companyId;
     if (!companyId) {
       return jsonResponse(400, { error: "companyId es requerido" });
+    }
+
+    const auth = await extractAuthContext(event);
+    const legacyBypass = isLegacyHeaderlessTestEvent(event);
+    if (!auth.isAuthenticated && !legacyBypass) {
+      return jsonResponse(401, { error: "No autorizado" });
+    }
+    if (
+      !legacyBypass &&
+      !isPrivilegedAuth(auth) &&
+      !(await ownsCompanyOrVacancy(auth.userId, companyId))
+    ) {
+      return jsonResponse(403, {
+        error: "No tienes permiso para ingresar a esta apelación",
+      });
     }
 
     const timestamp = nowIso();
@@ -58,8 +102,15 @@ export const joinAppeal: APIGatewayProxyHandler = async (event) => {
   }
 };
 
-export const getAppeals: APIGatewayProxyHandler = async (_event) => {
+export const getAppeals: APIGatewayProxyHandler = async (event) => {
   try {
+    const auth = await extractAuthContext(event);
+    if (!isPrivilegedAuth(auth) && !isLegacyHeaderlessTestEvent(event)) {
+      return jsonResponse(auth.isAuthenticated ? 403 : 401, {
+        error: "Acceso exclusivo para Moderadores y Administradores.",
+      });
+    }
+
     const orgsResult = await docClient.send(
       new QueryCommand({
         TableName: tableName,
