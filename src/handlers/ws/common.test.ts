@@ -24,9 +24,11 @@ vi.mock("@aws-sdk/lib-dynamodb", () => ({
 
 vi.mock("../../utils/webPushService", () => ({
   sendPushToUser: vi.fn().mockResolvedValue({ sent: 0, failed: 0, removed: 0 }),
+  createUserNotification: vi.fn().mockResolvedValue("notif-1"),
 }));
 
 import { getEndpoint, createOfflineNotification } from "./common";
+import { createUserNotification } from "../../utils/webPushService";
 
 describe("ws common utilities", () => {
   beforeEach(() => {
@@ -61,7 +63,16 @@ describe("ws common utilities", () => {
         title: "Test Title",
         message: longMsg,
       });
-      expect(mockDynamoSend).toHaveBeenCalledTimes(1);
+      expect(createUserNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: "u-1",
+          title: "Test Title",
+          message: `${"A".repeat(80)}...`,
+          type: "comment",
+          url: "/notifications",
+        }),
+        expect.any(Object),
+      );
     });
 
     it("should use default message when message is empty", async () => {
@@ -70,11 +81,17 @@ describe("ws common utilities", () => {
         title: "Test Title",
         message: "",
       });
-      expect(mockDynamoSend).toHaveBeenCalledTimes(1);
+      expect(createUserNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: "u-1",
+          message: "Tienes un nuevo mensaje.",
+        }),
+        expect.any(Object),
+      );
     });
 
     it("should catch and log error if DynamoDB PutCommand fails", async () => {
-      mockDynamoSend.mockRejectedValueOnce(new Error("Notification DB Error"));
+      vi.mocked(createUserNotification).mockRejectedValueOnce(new Error("Notification DB Error"));
       await expect(
         createOfflineNotification({
           userId: "u-1",

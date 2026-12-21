@@ -268,7 +268,6 @@ describe("moderator incidents handlers", () => {
       mockDynamoSend.mockResolvedValueOnce({}); // UpdateCommand incident
       mockDynamoSend.mockResolvedValueOnce({}); // DeleteCommand grace period
       mockDynamoSend.mockResolvedValueOnce({}); // UpdateCommand vacancy
-      mockDynamoSend.mockResolvedValueOnce({}); // PutCommand notification
       mockDynamoSend.mockResolvedValueOnce({
         Item: { PK: "USER#comp-1", SK: "PROFILE", email: "company@test.com" },
       }); // GetCommand company profile for SES
@@ -454,7 +453,6 @@ describe("moderator incidents handlers", () => {
       mockDynamoSend.mockResolvedValueOnce({}); // UpdateCommand profile
       mockDynamoSend.mockResolvedValueOnce({}); // PutCommand grace period
       mockDynamoSend.mockResolvedValueOnce({}); // PutCommand initial chat message
-      mockDynamoSend.mockResolvedValueOnce({}); // PutCommand notification
       mockDynamoSend.mockResolvedValueOnce({
         Item: { email: "comp@test.com" },
       }); // Get profile for SES
@@ -493,7 +491,6 @@ describe("moderator incidents handlers", () => {
       mockDynamoSend.mockResolvedValueOnce({
         Item: { email: "comp@test.com" },
       }); // Get profile (line 573)
-      mockDynamoSend.mockResolvedValueOnce({}); // Put notification (line 589)
       mockSESSend.mockRejectedValueOnce(new Error("SES Evaluate Error"));
 
       const res1 = await resolveIncident(
@@ -517,7 +514,6 @@ describe("moderator incidents handlers", () => {
       mockDynamoSend.mockResolvedValueOnce({}); // Update incident
       mockDynamoSend.mockResolvedValueOnce({}); // Delete grace period
       mockDynamoSend.mockResolvedValueOnce({}); // Update vacancy
-      mockDynamoSend.mockResolvedValueOnce({}); // Put notification
       mockDynamoSend.mockResolvedValueOnce({
         Item: { email: "comp@test.com" },
       }); // Get profile
@@ -558,7 +554,6 @@ describe("moderator incidents handlers", () => {
       mockDynamoSend.mockResolvedValueOnce({
         Item: { email: "found@comp.com" },
       }); // Get profile
-      mockDynamoSend.mockResolvedValueOnce({}); // Put notification
 
       const res = await resolveIncident(
         {
@@ -583,7 +578,6 @@ describe("moderator incidents handlers", () => {
       mockDynamoSend.mockResolvedValueOnce({}); // Delete grace period
       mockDynamoSend.mockResolvedValueOnce({}); // Update vacancy
       mockDynamoSend.mockResolvedValueOnce({}); // saveAuditLog
-      mockDynamoSend.mockResolvedValueOnce({}); // Put notification
       mockDynamoSend.mockResolvedValueOnce({
         Item: { empresaUuid: "comp-1" },
       }); // Vacancy get
@@ -616,7 +610,6 @@ describe("moderator incidents handlers", () => {
       mockDynamoSend.mockResolvedValueOnce({}); // Delete grace period
       mockDynamoSend.mockResolvedValueOnce({}); // Update vacancy
       mockDynamoSend.mockResolvedValueOnce({}); // saveAuditLog
-      mockDynamoSend.mockResolvedValueOnce({}); // Put notification
       mockDynamoSend.mockRejectedValueOnce(new Error("Vacancy get failure for domain block")); // Line 508
       mockDynamoSend.mockResolvedValueOnce({}); // Update profile chat
 
@@ -640,7 +633,6 @@ describe("moderator incidents handlers", () => {
       mockDynamoSend.mockResolvedValueOnce({}); // Update incident
       mockDynamoSend.mockResolvedValueOnce({}); // Delete grace period
       mockDynamoSend.mockResolvedValueOnce({}); // Update vacancy
-      mockDynamoSend.mockResolvedValueOnce({}); // Put notification
       mockDynamoSend.mockRejectedValueOnce(new Error("Profile lookup failure for approve")); // Line 727
       mockDynamoSend.mockResolvedValueOnce({}); // Update profile chat
       mockDynamoSend.mockResolvedValueOnce({ Item: null }); // Broadcast profile
@@ -665,7 +657,6 @@ describe("moderator incidents handlers", () => {
       mockDynamoSend.mockResolvedValueOnce({}); // UpdateCommand incident
       mockDynamoSend.mockResolvedValueOnce({}); // DeleteCommand grace period
       mockDynamoSend.mockResolvedValueOnce({}); // UpdateCommand profile
-      mockDynamoSend.mockResolvedValueOnce({}); // PutCommand notification
 
       const res = await resolveIncident(
         {
@@ -686,7 +677,6 @@ describe("moderator incidents handlers", () => {
       mockDynamoSend.mockResolvedValueOnce({}); // UpdateCommand incident
       mockDynamoSend.mockResolvedValueOnce({}); // DeleteCommand grace period
       mockDynamoSend.mockResolvedValueOnce({}); // UpdateCommand profile
-      mockDynamoSend.mockResolvedValueOnce({}); // PutCommand notification
 
       const res = await resolveIncident(
         {
@@ -729,7 +719,6 @@ describe("moderator incidents handlers", () => {
       }); // GetCommand incident
       mockDynamoSend.mockResolvedValueOnce({}); // UpdateCommand incident
       mockDynamoSend.mockResolvedValueOnce({}); // UpdateCommand candidate profile
-      mockDynamoSend.mockResolvedValueOnce({}); // PutCommand notification
 
       const event = {
         pathParameters: { incidentId: "inc-cand-1" },

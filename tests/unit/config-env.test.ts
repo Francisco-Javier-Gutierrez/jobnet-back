@@ -1,5 +1,11 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { getEnv, loadEnv, resetEnvCacheForTests } from "../../src/config/env";
+import {
+  getEnv,
+  isOfflineLocalRuntime,
+  isTestRuntime,
+  loadEnv,
+  resetEnvCacheForTests,
+} from "../../src/config/env";
 
 const baseSource = {
   NODE_ENV: "production",
@@ -54,6 +60,15 @@ describe("config/env", () => {
     expect(env.vapidPrivateKey).toBeUndefined();
     expect(env.ai.provider).toBe("gemini");
     expect(env.ai.deepseekApiKey).toBe("dsk");
+  });
+
+  it("only treats NODE_ENV=test as test runtime when Vitest is active", () => {
+    expect(isTestRuntime({ NODE_ENV: "test" })).toBe(false);
+    expect(isTestRuntime({ NODE_ENV: "test", VITEST: "false" })).toBe(false);
+    expect(isTestRuntime({ NODE_ENV: "production", VITEST: "true" })).toBe(false);
+    expect(isTestRuntime({ NODE_ENV: "test", VITEST: "true" })).toBe(true);
+    expect(isOfflineLocalRuntime({ IS_OFFLINE: "true", NODE_ENV: "production" })).toBe(false);
+    expect(isOfflineLocalRuntime({ IS_OFFLINE: "true", NODE_ENV: "development" })).toBe(true);
   });
 
   it("applies defaults for optional environment fields", () => {

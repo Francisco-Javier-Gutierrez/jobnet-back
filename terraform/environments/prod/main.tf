@@ -250,3 +250,11 @@ output "lambda_suspension_expiry_arn" {
 output "lambda_terms_sync_name" {
   value = module.compute.lambda_terms_sync_name
 }
+
+output "alerts_topic_arn" {
+  value = module.compute.alerts_topic_arn
+}
+
+output "terms_broadcast_dlq_url" {
+  value = module.compute.terms_broadcast_dlq_url
+}

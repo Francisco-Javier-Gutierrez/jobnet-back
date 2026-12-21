@@ -1,7 +1,7 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
 import { serverErrorResponse } from "../../../shared/http";
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
-import { getFreshEnv } from "../../../config/env";
+import { getFreshEnv, isOfflineLocalRuntime, isTestRuntime } from "../../../config/env";
 import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
 import { Keys } from "../../../shared/db/keys";
 import { jsonResponse, parseJsonBody } from "../../../shared/http";
@@ -37,7 +37,7 @@ export const getChatMessages: APIGatewayProxyHandler = async (event) => {
   }
 
   const auth = await extractAuthContext(event);
-  const isTestMode = getFreshEnv().isTest;
+  const isTestMode = isTestRuntime();
 
   if (!auth.isAuthenticated && !isTestMode) {
     return jsonResponse(401, {
@@ -90,8 +90,7 @@ export const sendChatMessageHttp: APIGatewayProxyHandler = async (event) => {
   const body = parseRes.data;
 
   const auth = await extractAuthContext(event);
-  const freshEnv = getFreshEnv();
-  const legacyTestFallback = freshEnv.isTest || freshEnv.isOffline;
+  const legacyTestFallback = isTestRuntime() || isOfflineLocalRuntime();
 
   if ((!auth.isAuthenticated || !auth.userId) && !legacyTestFallback) {
     return jsonResponse(401, { error: "Unauthorized: Token requerido" });

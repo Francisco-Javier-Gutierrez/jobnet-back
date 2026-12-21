@@ -1,5 +1,7 @@
+import type { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { logger } from "../../../shared/logging";
 import { createUserNotification } from "../../../utils/webPushService";
+import type { CreateNotificationDeps } from "../../../utils/webPushService";
 
 const log = logger.child({ module: "notifications.service" });
 
@@ -24,23 +26,37 @@ export function truncateNotificationMessage(
   return `${message.substring(0, Math.max(0, maxLength - 3))}...`;
 }
 
+export interface NotificationServiceDeps {
+  client?: DynamoDBDocumentClient;
+  tableName?: string;
+}
+
 /**
  * Single application entry point for creating in-app + Web Push notifications.
  * Delegates delivery to the legacy gateway during the F6 transition so existing
  * transports, mocks and retry/cleanup semantics remain untouched.
  */
 export class NotificationService {
+  constructor(private readonly deps: NotificationServiceDeps = {}) {}
+
   async create(input: NotificationInput): Promise<string> {
     const extra = input.extra ?? {};
+    const deliveryDeps: CreateNotificationDeps = {
+      ...(this.deps.client ? { client: this.deps.client } : {}),
+      ...(this.deps.tableName ? { tableName: this.deps.tableName } : {}),
+    };
     try {
-      return await createUserNotification({
+      const params = {
         userId: input.userId,
         title: input.title,
         message: truncateNotificationMessage(input.message),
         type: input.type ?? "system",
         url: input.url ?? "/notifications",
         extra,
-      });
+      };
+      return deliveryDeps.client || deliveryDeps.tableName
+        ? await createUserNotification(params, deliveryDeps)
+        : await createUserNotification(params);
     } catch (error) {
       log.error("Failed to create user notification", {
         userId: input.userId,

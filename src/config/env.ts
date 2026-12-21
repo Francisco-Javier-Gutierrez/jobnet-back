@@ -239,6 +239,27 @@ export function getEnv(): AppEnv {
   return cachedEnv;
 }
 
+/**
+ * True only when running under the Vitest runner. `NODE_ENV=test` alone is
+ * never enough: a misconfigured production deployment must not activate
+ * test-only auth shortcuts.
+ */
+export function isTestRuntime(
+  source: Record<string, string | undefined> = process.env,
+): boolean {
+  return source.NODE_ENV === "test" && source.VITEST === "true";
+}
+
+/**
+ * Local offline development mode. Explicitly disabled when NODE_ENV=production
+ * so a stray IS_OFFLINE=true cannot enable local auth fallbacks in production.
+ */
+export function isOfflineLocalRuntime(
+  source: Record<string, string | undefined> = process.env,
+): boolean {
+  return source.IS_OFFLINE === "true" && source.NODE_ENV !== "production";
+}
+
 /** Test helper: clears the cached environment so the next `getEnv()` re-parses `process.env`. */
 export function resetEnvCacheForTests(): void {
   cachedEnv = null;

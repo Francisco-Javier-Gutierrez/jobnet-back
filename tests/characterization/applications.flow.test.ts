@@ -5,7 +5,34 @@ type FakeDynamo = import("../fakes/in-memory-dynamo").InMemoryDynamo;
 const dynamoHolder = vi.hoisted(() => ({ fake: null as unknown as FakeDynamo }));
 const mocks = vi.hoisted(() => ({
   sesSend: vi.fn().mockResolvedValue({}),
-  createUserNotification: vi.fn().mockResolvedValue("notif-1"),
+  createUserNotification: vi.fn(
+    async (params: {
+      userId: string;
+      type?: string;
+      title?: string;
+      message?: string;
+      url?: string;
+      extra?: Record<string, unknown>;
+    }) => {
+      const now = new Date().toISOString();
+      const id = "notif-1";
+      dynamoHolder.fake.seed([
+        {
+          PK: `USER#${params.userId}`,
+          SK: `NOTIFICATION#${now}#${id}`,
+          id,
+          type: params.type,
+          title: params.title,
+          message: params.message,
+          url: params.url,
+          createdAt: now,
+          read: false,
+          ...(params.extra ?? {}),
+        },
+      ]);
+      return id;
+    },
+  ),
   sendPushToUser: vi.fn().mockResolvedValue({ sent: 0, failed: 0, removed: 0 }),
 }));
 

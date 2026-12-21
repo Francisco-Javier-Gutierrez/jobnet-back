@@ -3,7 +3,6 @@ import { serverErrorResponse } from "../../../shared/http";
 import {
   DeleteCommand,
   GetCommand,
-  PutCommand,
   QueryCommand,
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
@@ -11,7 +10,6 @@ import { getEnv } from "../../../config/env";
 import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
 import { Keys, Prefix } from "../../../shared/db/keys";
 import { jsonResponse, parseJsonBody } from "../../../shared/http";
-import { newId } from "../../../shared/ids";
 import { logger } from "../../../shared/logging";
 import { nowIso } from "../../../shared/time";
 import { safeIdSchema } from "../../../shared/validation";
@@ -20,7 +18,7 @@ import {
   isLegacyHeaderlessTestEvent,
   isPrivilegedAuth,
 } from "../../../utils/authHelper";
-import { sendPushToUser } from "../../../utils/webPushService";
+import { notificationService } from "../../notifications/application/notification.service";
 import {
   broadcastAppealResolved,
   executeOrgSuspensionInitiation,
@@ -43,12 +41,6 @@ const errorMessage = (error: unknown): string =>
 const isAuthorized = async (event: Parameters<APIGatewayProxyHandler>[0]): Promise<boolean> => {
   const auth = await extractAuthContext(event);
   return isPrivilegedAuth(auth) || isLegacyHeaderlessTestEvent(event);
-};
-
-const pushBestEffort = (userId: string, payload: Parameters<typeof sendPushToUser>[1]): void => {
-  void sendPushToUser(userId, payload).catch((err: unknown) => {
-    log.error("Error sending push for suspension", { userId, error: errorMessage(err) });
-  });
 };
 
 const hideCompanyJobs = async (companyId: string, timestamp: string): Promise<void> => {
@@ -271,29 +263,13 @@ export const cancelSuspension: APIGatewayProxyHandler = async (event) => {
       }),
     );
 
-    const notifId = newId();
-    await docClient.send(
-      new PutCommand({
-        TableName: tableName,
-        Item: {
-          ...Keys.user(companyId),
-          ...Keys.notification(companyId, timestamp, notifId),
-          id: notifId,
-          type: "SUSPENSION_CANCELLED",
-          title: "Apelación Favorable: Suspensión Revocada",
-          message: `El proceso de suspensión ha sido revocado y su cuenta se encuentra nuevamente Activa. Dictamen: ${notes}`,
-          url: "/notifications",
-          createdAt: timestamp,
-          read: false,
-        },
-      }),
-    );
-
-    pushBestEffort(companyId, {
-      title: "Apelación Favorable: Suspensión Revocada ✅",
-      body: `El proceso de suspensión ha sido revocado y su cuenta se encuentra nuevamente Activa. Dictamen: ${notes}`,
+    await notificationService.create({
+      userId: companyId,
+      type: "SUSPENSION_CANCELLED",
+      title: "Apelación Favorable: Suspensión Revocada",
+      message: `El proceso de suspensión ha sido revocado y su cuenta se encuentra nuevamente Activa. Dictamen: ${notes}`,
       url: "/notifications",
-      data: { type: "SUSPENSION_CANCELLED", companyId },
+      extra: { companyId },
     });
 
     void sendEmailToCompany(
@@ -421,29 +397,13 @@ export const confirmSuspension: APIGatewayProxyHandler = async (event) => {
 
     await hideCompanyJobs(companyId, timestamp);
 
-    const notifId = newId();
-    await docClient.send(
-      new PutCommand({
-        TableName: tableName,
-        Item: {
-          ...Keys.user(companyId),
-          ...Keys.notification(companyId, timestamp, notifId),
-          id: notifId,
-          type: "SUSPENSION_CONFIRMED",
-          title: "Resolución Final: Cuenta Suspendida",
-          message: `Su cuenta ha sido suspendida definitivamente. El inicio de sesión ha sido bloqueado y sus vacantes han sido ocultadas del Job Board. Motivo: ${reason}`,
-          url: "/notifications",
-          createdAt: timestamp,
-          read: false,
-        },
-      }),
-    );
-
-    pushBestEffort(companyId, {
-      title: "Resolución Final: Cuenta Suspendida 🚫",
-      body: `Su cuenta ha sido suspendida definitivamente. Motivo: ${reason}`,
+    await notificationService.create({
+      userId: companyId,
+      type: "SUSPENSION_CONFIRMED",
+      title: "Resolución Final: Cuenta Suspendida",
+      message: `Su cuenta ha sido suspendida definitivamente. El inicio de sesión ha sido bloqueado y sus vacantes han sido ocultadas del Job Board. Motivo: ${reason}`,
       url: "/notifications",
-      data: { type: "SUSPENSION_CONFIRMED", companyId },
+      extra: { companyId },
     });
 
     void sendEmailToCompany(
@@ -573,30 +533,14 @@ export const handleSuspensionExpiry = async (event: DynamoDBStreamEvent): Promis
 
       await hideCompanyJobs(companyId, timestamp);
 
-      const notifId = newId();
-      await docClient.send(
-        new PutCommand({
-          TableName: tableName,
-          Item: {
-            ...Keys.user(companyId),
-            ...Keys.notification(companyId, timestamp, notifId),
-            id: notifId,
-            type: "SUSPENSION_CONFIRMED",
-            title: "Resolución Automática: Cuenta Suspendida",
-            message:
-              "El periodo de gracia para apelar ha concluido sin resolución favorable. Su cuenta ha sido suspendida definitivamente y sus vacantes han sido ocultadas.",
-            url: "/notifications",
-            createdAt: timestamp,
-            read: false,
-          },
-        }),
-      );
-
-      pushBestEffort(companyId, {
-        title: "Resolución Automática: Cuenta Suspendida 🚫",
-        body: "El periodo de gracia para apelar ha concluido sin respuesta/resolución favorable. Su cuenta ha sido suspendida definitivamente.",
+      await notificationService.create({
+        userId: companyId,
+        type: "SUSPENSION_CONFIRMED",
+        title: "Resolución Automática: Cuenta Suspendida",
+        message:
+          "El periodo de gracia para apelar ha concluido sin resolución favorable. Su cuenta ha sido suspendida definitivamente y sus vacantes han sido ocultadas.",
         url: "/notifications",
-        data: { type: "SUSPENSION_CONFIRMED", companyId },
+        extra: { companyId },
       });
 
       void sendEmailToCompany(
@@ -652,23 +596,15 @@ export const handleSuspensionExpiry = async (event: DynamoDBStreamEvent): Promis
       if (vacancy) {
         const targetCompanyId = str(vacancy.empresaUuid);
         if (targetCompanyId) {
-          const notifId = newId();
-          await docClient.send(
-            new PutCommand({
-              TableName: tableName,
-              Item: {
-                ...Keys.user(targetCompanyId),
-                ...Keys.notification(targetCompanyId, timestamp, notifId),
-                id: notifId,
-                type: "SUSPENSION_CONFIRMED",
-                title: "Resolución Desfavorable: Vacante Eliminada por Expiración",
-                message:
-                  "El periodo de apelación para su vacante ha expirado sin resolución favorable. La vacante ha sido eliminada definitivamente del Job Board por infracción de normas.",
-                createdAt: timestamp,
-                read: false,
-              },
-            }),
-          );
+          await notificationService.create({
+            userId: targetCompanyId,
+            type: "SUSPENSION_CONFIRMED",
+            title: "Resolución Desfavorable: Vacante Eliminada por Expiración",
+            message:
+              "El periodo de apelación para su vacante ha expirado sin resolución favorable. La vacante ha sido eliminada definitivamente del Job Board por infracción de normas.",
+            url: "/notifications",
+            extra: { jobId },
+          });
         }
       }
 
