@@ -434,6 +434,15 @@ resource "aws_sns_topic_policy" "alerts" {
     Version = "2012-10-17"
     Statement = [
       {
+        Sid    = "AllowAccountOwnerManagement"
+        Effect = "Allow"
+        Principal = {
+          AWS = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:root"
+        }
+        Action   = "sns:*"
+        Resource = aws_sns_topic.alerts.arn
+      },
+      {
         Sid    = "AllowCloudWatchAlarmsPublish"
         Effect = "Allow"
         Principal = {
