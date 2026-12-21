@@ -57,6 +57,35 @@ describe("AI Multimodal Moderation Service (JobNet)", () => {
       expect(result.safe).toBe(true);
       expect(result.confidence).toBe(1.0);
     });
+
+    it("should fail closed in production when no moderation provider is configured or it errors", async () => {
+      const prevNodeEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = "production";
+      try {
+        delete process.env.GEMINI_API_KEY;
+        delete process.env.GOOGLE_AI_KEY;
+        delete process.env.DEEPSEEK_API_KEY;
+        delete process.env.AI_API_KEY;
+        delete process.env.AI_MODERATION_API_KEY;
+        const noKey = await moderateTextWithAi("Texto sin proveedor");
+        expect(noKey.safe).toBe(false);
+        expect(noKey.flaggedCategories).toContain("MODERATION_NOT_CONFIGURED");
+
+        process.env.AI_MODERATION_PROVIDER = "deepseek";
+        process.env.DEEPSEEK_API_KEY = "test-key";
+        delete process.env.GEMINI_API_KEY;
+        vi.spyOn(global, "fetch").mockResolvedValueOnce({
+          ok: false,
+          status: 503,
+          text: async () => "upstream error",
+        } as any);
+        const errored = await moderateTextWithAi("Texto con proveedor caído");
+        expect(errored.safe).toBe(false);
+        expect(errored.flaggedCategories).toContain("MODERATION_UNAVAILABLE");
+      } finally {
+        process.env.NODE_ENV = prevNodeEnv;
+      }
+    });
   });
 
   describe("Text Moderation with DeepSeek / OpenAI provider", () => {

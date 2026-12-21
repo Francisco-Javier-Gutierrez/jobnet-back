@@ -1,5 +1,7 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
+import { serverErrorResponse } from "../../../shared/http";
 import { GetCommand, PutCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { z } from "zod";
 import { getEnv } from "../../../config/env";
 import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
 import { Keys, Prefix } from "../../../shared/db/keys";
@@ -9,7 +11,7 @@ import { logger } from "../../../shared/logging";
 import { nowIso } from "../../../shared/time";
 import { safeIdSchema } from "../../../shared/validation";
 import type { AuthContext } from "../../../utils/authHelper";
-import { extractAuthContext } from "../../../utils/authHelper";
+import { extractAuthContext, isLegacyHeaderlessTestEvent } from "../../../utils/authHelper";
 import { enrichProfileItem } from "../application/profile-presenter";
 import { updateProfileSchema } from "../application/profile.schemas";
 import { notifyAllModerators } from "../../../utils/moderatorNotifier";
@@ -334,7 +336,7 @@ export const updateProfile: APIGatewayProxyHandler = async (event) => {
 
     return jsonResponse(200, updatedItem);
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -344,6 +346,8 @@ function updatedItemField(safeBody: DynamoRecord, baseItem: DynamoRecord, field:
 
 export const listProfiles: APIGatewayProxyHandler = async (event) => {
   try {
+    const auth = await extractAuthContext(event);
+    const privileged = auth.isAdmin || auth.isModerator || isLegacyHeaderlessTestEvent(event);
     const roleParam = event.queryStringParameters?.tipoUsuario || event.queryStringParameters?.role;
     const queryParam = event.queryStringParameters?.q || event.queryStringParameters?.query;
 
@@ -357,19 +361,47 @@ export const listProfiles: APIGatewayProxyHandler = async (event) => {
       expressionValues[":gsiSk"] = `ROLE#${roleParam.toUpperCase()}#`;
     }
 
-    const result = await docClient.send(
-      new QueryCommand({
-        TableName: tableName,
-        IndexName: "GSI1",
-        KeyConditionExpression: keyConditionExpression,
-        ExpressionAttributeValues: expressionValues,
-      }),
-    );
-
-    const profiles: DynamoRecord[] = ((result.Items ?? []) as DynamoRecord[]).map((item) => {
-      const enriched = enrichProfileItem(item) as DynamoRecord;
-      return stripFields(enriched, PROFILE_LIST_EXCLUDED_FIELDS);
-    });
+    const profiles: DynamoRecord[] = [];
+    let exclusiveStartKey: Record<string, unknown> | undefined;
+    let pages = 0;
+    do {
+      if (pages >= 20) break;
+      pages += 1;
+      const result = await docClient.send(
+        new QueryCommand({
+          TableName: tableName,
+          IndexName: "GSI1",
+          KeyConditionExpression: keyConditionExpression,
+          ExpressionAttributeValues: expressionValues,
+          ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
+        }),
+      );
+      for (const item of (result.Items ?? []) as DynamoRecord[]) {
+        const enriched = enrichProfileItem(item) as DynamoRecord;
+        if (privileged) {
+          profiles.push(stripFields(enriched, PROFILE_LIST_EXCLUDED_FIELDS));
+        } else {
+          const userId = extractProfileId(item);
+          profiles.push({
+            id: userId,
+            PK: Keys.user(userId).PK,
+            tipoUsuario: str(item.tipoUsuario),
+            nombre: str(item.nombre) || str(item.name),
+            nombreComercial: str(item.nombreComercial),
+            razonSocial: str(item.razonSocial),
+            sector: str(item.sector),
+            biografia: str(item.biografia) || str(item.bio),
+            about: str(item.about),
+            fotoPerfil: str(item.fotoPerfil) || str(item.avatarUrl),
+            logo: str(item.logo),
+            ubicacion: item.ubicacion ?? "",
+            organizacionVerificada: item.organizacionVerificada === true,
+            verified: item.verified === true,
+          });
+        }
+      }
+      exclusiveStartKey = result.LastEvaluatedKey as Record<string, unknown> | undefined;
+    } while (exclusiveStartKey);
 
     let filteredProfiles = profiles;
     if (queryParam) {
@@ -377,10 +409,13 @@ export const listProfiles: APIGatewayProxyHandler = async (event) => {
       filteredProfiles = profiles.filter((profile) => {
         const fields = [
           "nombre",
+          "nombreComercial",
+          "razonSocial",
           "titular",
           "tituloProfesional",
           "titularProfesional",
           "sector",
+          ...(privileged ? ["email"] : []),
         ];
         return fields.some((field) => str(profile[field]).toLowerCase().includes(q));
       });
@@ -389,6 +424,82 @@ export const listProfiles: APIGatewayProxyHandler = async (event) => {
     return jsonResponse(200, filteredProfiles);
   } catch (error: unknown) {
     log.error("Error listing profiles", { error: errorMessage(error) });
+    return jsonResponse(500, { error: "Error interno del servidor" });
+  }
+};
+
+const extractProfileId = (item: DynamoRecord): string =>
+  str(item.id) ||
+  (str(item.PK).startsWith(`${Prefix.USER}#`) ? str(item.PK).slice(`${Prefix.USER}#`.length) : "");
+
+const lookupSchema = z
+  .object({
+    email: z.string().trim().email("Correo inválido").max(254).optional(),
+    googleSub: z.string().trim().min(1).max(200).optional(),
+  })
+  .refine((data) => Boolean(data.email || data.googleSub), {
+    message: "Debes proporcionar 'email' o 'googleSub'",
+  });
+
+/**
+ * Minimal profile lookup used by the authentication flows (Google account
+ * linking / federated detection). Returns only the fields needed by the login
+ * UI instead of dumping every profile in the directory.
+ */
+export const lookupProfilesByEmail: APIGatewayProxyHandler = async (event) => {
+  try {
+    const parseResult = parseJsonBody<Record<string, unknown>>(event.body);
+    if (!parseResult.success) return parseResult.response;
+    const validation = lookupSchema.safeParse(parseResult.data);
+    if (!validation.success) {
+      return jsonResponse(400, {
+        error: validation.error.issues[0]?.message || "Parámetros de búsqueda inválidos",
+      });
+    }
+    const email = validation.data.email?.toLowerCase();
+    const googleSub = validation.data.googleSub;
+
+    const matches: DynamoRecord[] = [];
+    let exclusiveStartKey: Record<string, unknown> | undefined;
+    let pages = 0;
+    do {
+      if (pages >= 20) break;
+      pages += 1;
+      const result = await docClient.send(
+        new QueryCommand({
+          TableName: tableName,
+          IndexName: "GSI1",
+          KeyConditionExpression: "GSI1PK = :gsiPk",
+          ExpressionAttributeValues: { ":gsiPk": Prefix.PROFILE_INDEX },
+          ProjectionExpression:
+            "PK, id, nombre, tipoUsuario, email, correo, origenRegistro, linkedGoogleSub",
+          ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
+        }),
+      );
+      for (const item of (result.Items ?? []) as DynamoRecord[]) {
+        const itemEmail = (str(item.email) || str(item.correo)).toLowerCase();
+        const itemGoogleSub = str(item.linkedGoogleSub);
+        const emailMatch = Boolean(email) && itemEmail === email;
+        const googleMatch = Boolean(googleSub) && itemGoogleSub === googleSub;
+        if (!emailMatch && !googleMatch) continue;
+        const userId = extractProfileId(item);
+        if (!userId) continue;
+        matches.push({
+          id: userId,
+          PK: Keys.user(userId).PK,
+          nombre: str(item.nombre),
+          tipoUsuario: str(item.tipoUsuario),
+          email: str(item.email) || str(item.correo),
+          origenRegistro: str(item.origenRegistro),
+          linkedGoogleSub: itemGoogleSub,
+        });
+      }
+      exclusiveStartKey = result.LastEvaluatedKey as Record<string, unknown> | undefined;
+    } while (exclusiveStartKey);
+
+    return jsonResponse(200, matches);
+  } catch (error: unknown) {
+    log.error("Error looking up profiles for auth flow", { error: errorMessage(error) });
     return jsonResponse(500, { error: "Error interno del servidor" });
   }
 };

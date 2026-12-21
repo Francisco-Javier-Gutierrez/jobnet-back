@@ -1,4 +1,5 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
+import { serverErrorResponse } from "../../../shared/http";
 import { GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { getEnv } from "../../../config/env";
 import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
@@ -18,9 +19,6 @@ const tableName = env.dynamodbTable;
 const cooldowns = new CooldownRepository();
 const log = logger.child({ module: "applications.query" });
 
-const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : "Internal Server Error";
-
 const toApplicationDto = (item: DynamoRecord) => ({
   candidateId: item.candidateId,
   jobId: item.jobId,
@@ -36,28 +34,38 @@ const toApplicationDto = (item: DynamoRecord) => ({
 export const getJobApplicants: APIGatewayProxyHandler = async (event) => {
   try {
     const jobId = event.pathParameters?.id;
-    if (!jobId) {
-      return jsonResponse(400, { error: "Missing path parameter 'id'" });
+    if (!jobId || !safeIdSchema.safeParse(jobId).success) {
+      return jsonResponse(400, { error: "Missing or invalid path parameter 'id'" });
     }
 
     const denied = await assertVacancyManager(event, jobId);
     if (denied) return denied;
 
-    const result = await docClient.send(
-      new QueryCommand({
-        TableName: tableName,
-        KeyConditionExpression: "PK = :pk AND begins_with(SK, :skPrefix)",
-        ExpressionAttributeValues: {
-          ":pk": Keys.legacyJobMetadata(jobId).PK,
-          ":skPrefix": "APP#",
-        },
-      }),
-    );
+    const items: DynamoRecord[] = [];
+    let exclusiveStartKey: Record<string, unknown> | undefined;
+    let pages = 0;
+    do {
+      if (pages >= 50) break;
+      pages += 1;
+      const result = await docClient.send(
+        new QueryCommand({
+          TableName: tableName,
+          KeyConditionExpression: "PK = :pk AND begins_with(SK, :skPrefix)",
+          ExpressionAttributeValues: {
+            ":pk": Keys.legacyJobMetadata(jobId).PK,
+            ":skPrefix": "APP#",
+          },
+          ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
+        }),
+      );
+      if (result.Items?.length) items.push(...(result.Items as DynamoRecord[]));
+      exclusiveStartKey = result.LastEvaluatedKey as Record<string, unknown> | undefined;
+    } while (exclusiveStartKey);
 
-    const applicants = ((result.Items ?? []) as DynamoRecord[]).map(toApplicationDto);
+    const applicants = items.map(toApplicationDto);
     return jsonResponse(200, applicants);
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -114,21 +122,31 @@ export const getMyApplications: APIGatewayProxyHandler = async (event) => {
       });
     }
 
-    const result = await docClient.send(
-      new QueryCommand({
-        TableName: tableName,
-        KeyConditionExpression: "PK = :pk AND begins_with(SK, :skPrefix)",
-        ExpressionAttributeValues: {
-          ":pk": Keys.user(candidateId).PK,
-          ":skPrefix": "APP#",
-        },
-      }),
-    );
+    const applicationsItems: DynamoRecord[] = [];
+    let lastKey: Record<string, unknown> | undefined;
+    let pages = 0;
+    do {
+      if (pages >= 20) break;
+      pages += 1;
+      const result = await docClient.send(
+        new QueryCommand({
+          TableName: tableName,
+          KeyConditionExpression: "PK = :pk AND begins_with(SK, :skPrefix)",
+          ExpressionAttributeValues: {
+            ":pk": Keys.user(candidateId).PK,
+            ":skPrefix": "APP#",
+          },
+          ...(lastKey ? { ExclusiveStartKey: lastKey } : {}),
+        }),
+      );
+      if (result.Items?.length) applicationsItems.push(...(result.Items as DynamoRecord[]));
+      lastKey = result.LastEvaluatedKey as Record<string, unknown> | undefined;
+    } while (lastKey);
 
-    const applications = ((result.Items ?? []) as DynamoRecord[]).map(toApplicationDto);
+    const applications = applicationsItems.map(toApplicationDto);
     return jsonResponse(200, applications);
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -174,7 +192,7 @@ export const getJobAiRanking: APIGatewayProxyHandler = async (event) => {
       userCooldown: jobCooldown, // Compatibilidad retroactiva
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -188,13 +206,26 @@ export const getUserAiCooldown: APIGatewayProxyHandler = async (event) => {
 
     const jobId = event.queryStringParameters?.jobId;
     if (jobId) {
+      if (!safeIdSchema.safeParse(jobId).success) {
+        return jsonResponse(400, { error: "Parámetro jobId inválido" });
+      }
       const jobCooldown = await cooldowns.checkJobCooldown(jobId);
-      return jsonResponse(200, jobCooldown);
+      return jsonResponse(200, {
+        isBlocked: jobCooldown.isBlocked,
+        remainingSeconds: jobCooldown.remainingSeconds,
+        remainingMs: jobCooldown.remainingMs,
+        expiresAt: jobCooldown.expiresAt,
+      });
     }
 
     const cooldown = await cooldowns.checkUserCooldown(auth.userId);
-    return jsonResponse(200, cooldown);
+    return jsonResponse(200, {
+      isBlocked: cooldown.isBlocked,
+      remainingSeconds: cooldown.remainingSeconds,
+      remainingMs: cooldown.remainingMs,
+      expiresAt: cooldown.expiresAt,
+    });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };

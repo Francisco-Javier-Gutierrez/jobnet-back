@@ -5,7 +5,7 @@ import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
 import { Keys } from "../../../shared/db/keys";
 import { logger } from "../../../shared/logging";
 import { nowIso } from "../../../shared/time";
-import { isBlockedFraudDomain, isCorporateEmailDomain } from "../../../utils/domainVerifier";
+import { isBlockedFraudDomain } from "../../../utils/domainVerifier";
 
 type DynamoRecord = Record<string, unknown>;
 
@@ -101,7 +101,8 @@ export function buildRegisteredUserItem(event: PostConfirmationTriggerEvent): Dy
     });
   } else if (tipoUsuario === "ORGANIZACION") {
     const domain = email.includes("@") ? email.split("@")[1].toLowerCase().trim() : "";
-    const isAutoVerified = isCorporateEmailDomain(domain);
+    // Self-registration never auto-verifies an organization: corporate domain
+    // ownership must be validated manually by moderation/administration.
     const rfcVal =
       str(clientMetadata?.rfc) ||
       str(clientMetadata?.taxId) ||
@@ -123,11 +124,11 @@ export function buildRegisteredUserItem(event: PostConfirmationTriggerEvent): Dy
       biografia: "",
       enlacesWeb: {},
       ubicacion: {},
-      organizacionVerificada: isAutoVerified,
-      estatusVerificacion: isAutoVerified ? "VERIFICADA" : "PENDIENTE",
-      metodoVerificacion: isAutoVerified ? "AUTOMATICO_DOMINIO_CORPORATIVO" : "MANUAL_PENDIENTE",
+      organizacionVerificada: false,
+      estatusVerificacion: "PENDIENTE",
+      metodoVerificacion: "MANUAL_PENDIENTE",
       dominioCorporativo: domain,
-      fechaVerificacion: isAutoVerified ? nowIso() : null,
+      fechaVerificacion: null,
     });
   } else {
     Object.assign(item, {

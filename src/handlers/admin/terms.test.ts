@@ -23,6 +23,9 @@ vi.mock("@aws-sdk/lib-dynamodb", () => ({
   QueryCommand: class {
     constructor(public params: any) {}
   },
+  TransactWriteCommand: class {
+    constructor(public params: any) {}
+  },
 }));
 
 vi.mock("../../utils/webPushService", () => ({
@@ -84,7 +87,7 @@ describe("Admin Terms & Conditions Handler", () => {
 
       const res = await getTermsVersion({} as any, {} as any, () => {});
       expect(res.statusCode).toBe(500);
-      expect(JSON.parse(res.body).error).toBe("DynamoDB error");
+      expect(JSON.parse(res.body).error).toBe("Error interno del servidor");
     });
   });
 
@@ -152,8 +155,8 @@ describe("Admin Terms & Conditions Handler", () => {
     });
 
     it("should update terms and broadcast in-app + web push notifications", async () => {
-      mockDynamoSend.mockResolvedValueOnce({}); // Put CURRENT
-      mockDynamoSend.mockResolvedValueOnce({}); // Put VERSION#...
+      mockDynamoSend.mockResolvedValueOnce({ Item: null }); // Get CURRENT
+      mockDynamoSend.mockResolvedValueOnce({}); // TransactWrite CURRENT + VERSION
       mockDynamoSend.mockResolvedValueOnce({ Items: [{ PK: "USER#user-3" }] }); // Query GSI1 PROFILE
       mockSaveAuditLog.mockResolvedValueOnce({});
       mockGetAllPushSubscribers.mockResolvedValueOnce([{ userId: "user-1" }, { userId: "user-2" }]);
@@ -187,8 +190,8 @@ describe("Admin Terms & Conditions Handler", () => {
     });
 
     it("should update terms without broadcasting when notifyUsers is false", async () => {
-      mockDynamoSend.mockResolvedValueOnce({}); // Put CURRENT
-      mockDynamoSend.mockResolvedValueOnce({}); // Put VERSION#...
+      mockDynamoSend.mockResolvedValueOnce({ Item: null }); // Get CURRENT
+      mockDynamoSend.mockResolvedValueOnce({}); // TransactWrite CURRENT + VERSION
       mockSaveAuditLog.mockResolvedValueOnce({});
 
       const event = {
@@ -209,6 +212,25 @@ describe("Admin Terms & Conditions Handler", () => {
       expect(mockCreateUserNotification).not.toHaveBeenCalled();
     });
 
+    it("should reject publishing a version that is not newer than the current one", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: { PK: "CONFIG#TERMS", SK: "CURRENT", version: "2.0.0" },
+      });
+      const event = {
+        headers: { "x-user-role": "ADMIN" },
+        body: JSON.stringify({
+          version: "1.2.0",
+          summary: "Intento de downgrade",
+          effectiveDate: "2026-11-09",
+          notifyUsers: false,
+        }),
+      } as any;
+      const res = await updateTermsAndBroadcast(event, {} as any, () => {});
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body).code).toBe("TERMS_VERSION_CONFLICT");
+      expect(mockDynamoSend).toHaveBeenCalledTimes(1);
+    });
+
     it("should return 500 on database error during put", async () => {
       mockDynamoSend.mockRejectedValueOnce(new Error("Dynamo write error"));
 
@@ -223,7 +245,7 @@ describe("Admin Terms & Conditions Handler", () => {
 
       const res = await updateTermsAndBroadcast(event, {} as any, () => {});
       expect(res.statusCode).toBe(500);
-      expect(JSON.parse(res.body).error).toBe("Dynamo write error");
+      expect(JSON.parse(res.body).error).toBe("Error interno del servidor");
     });
   });
 
@@ -255,8 +277,7 @@ describe("Admin Terms & Conditions Handler", () => {
           Item: { PK: "CONFIG#TERMS", SK: "CURRENT", version: "1.0.0" },
         })
         .mockResolvedValueOnce({ Items: [{ version: "1.0.0" }] }) // VERSION history check
-        .mockResolvedValueOnce({}) // Put CURRENT
-        .mockResolvedValueOnce({}) // Put VERSION#...
+        .mockResolvedValueOnce({}) // TransactWrite CURRENT + VERSION
         .mockResolvedValueOnce({
           Items: [{ PK: "USER#cand-1" }, { PK: "USER#org-1" }],
         }); // Query GSI1 PROFILE

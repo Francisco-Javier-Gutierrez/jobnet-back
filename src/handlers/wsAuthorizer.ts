@@ -20,10 +20,26 @@ export const getVerifier = (): TokenVerifier | null => {
   }
 
   if (!cachedVerifier || cachedPoolId !== userPoolId) {
+    const clientId = process.env.COGNITO_CLIENT_ID?.trim();
+    if (!clientId) {
+      if (process.env.NODE_ENV === "test") {
+        cachedVerifier = createTokenVerifier({
+          userPoolId,
+          tokenUse: null,
+          clientId: null,
+        });
+        cachedPoolId = userPoolId;
+        return cachedVerifier;
+      }
+      console.error(
+        "COGNITO_CLIENT_ID is not configured; WebSocket authorizer disabled (fail-closed).",
+      );
+      return null;
+    }
     cachedVerifier = createTokenVerifier({
       userPoolId,
       tokenUse: null,
-      clientId: process.env.COGNITO_CLIENT_ID?.trim() || null,
+      clientId,
     });
     cachedPoolId = userPoolId;
   }

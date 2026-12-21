@@ -1,4 +1,5 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
+import { serverErrorResponse } from "../../../shared/http";
 import { QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { getEnv } from "../../../config/env";
 import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
@@ -20,8 +21,6 @@ let cachedSuspendedCompanies: Set<string> | null = null;
 let lastSuspensionFetch = 0;
 const SUSPENSION_CACHE_TTL = 60 * 1000;
 
-const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : "Internal Server Error";
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
 
 export const getJobs: APIGatewayProxyHandler = async (event) => {
@@ -250,7 +249,7 @@ export const getJobs: APIGatewayProxyHandler = async (event) => {
 
     return jsonResponse(200, bodyContent);
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -379,6 +378,6 @@ export const getJobById: APIGatewayProxyHandler = async (event) => {
     const enriched = enrichJobItem(rawJob, appliedJobsMap);
     return jsonResponse(200, enriched);
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };

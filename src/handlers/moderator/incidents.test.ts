@@ -120,7 +120,7 @@ describe("moderator incidents handlers", () => {
       mockDynamoSend.mockRejectedValueOnce(new Error("DB error"));
       const response = await getIncidents({} as any, {} as any, () => {});
       expect(response.statusCode).toBe(500);
-      expect(JSON.parse(response.body).error).toBe("DB error");
+      expect(JSON.parse(response.body).error).toBe("Error interno del servidor");
     });
   });
 
@@ -216,7 +216,7 @@ describe("moderator incidents handlers", () => {
 
       const response = await createIncident(event, {} as any, () => {});
       expect(response.statusCode).toBe(500);
-      expect(JSON.parse(response.body).error).toBe("DB error");
+      expect(JSON.parse(response.body).error).toBe("Error interno del servidor");
     });
   });
 
@@ -806,7 +806,7 @@ describe("moderator incidents handlers", () => {
 
       const response = await resolveIncident(event, {} as any, () => {});
       expect(response.statusCode).toBe(500);
-      expect(JSON.parse(response.body).error).toBe("DB error");
+      expect(JSON.parse(response.body).error).toBe("Error interno del servidor");
     });
   });
 });

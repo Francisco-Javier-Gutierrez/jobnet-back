@@ -1,8 +1,24 @@
 import { createLogger } from "../logger";
 import type { Logger } from "../logger";
 import { describeErrorForLog, mapErrorToHttp } from "../errors";
-import { BASE_JSON_HEADERS } from "./response";
+import { BASE_JSON_HEADERS, jsonResponse } from "./response";
 import type { LambdaHttpResponse } from "./response";
+
+const internalErrorLogger = createLogger("http.internal-error");
+
+/**
+ * Safe 500 response for controller catch blocks: logs the real error
+ * server-side and never leaks AWS/DynamoDB/internal messages to the client.
+ */
+export function serverErrorResponse(error: unknown): LambdaHttpResponse {
+  const info = describeErrorForLog(error);
+  internalErrorLogger.error("Unhandled handler error", {
+    errorName: info.name,
+    errorMessage: info.message,
+    statusCode: 500,
+  });
+  return jsonResponse(500, { error: "Error interno del servidor" });
+}
 
 export interface HttpEventLike {
   headers?: Record<string, string | undefined> | null;
@@ -50,7 +66,12 @@ export async function runHttpHandler<TEvent extends HttpEventLike>(
     return await handler(event, { requestId });
   } catch (error) {
     const mapped = mapErrorToHttp(error, requestId);
-    const logMeta = { ...describeErrorForLog(error), statusCode: mapped.statusCode };
+    const errorInfo = describeErrorForLog(error);
+    const logMeta = {
+      errorName: errorInfo.name,
+      errorMessage: errorInfo.message,
+      statusCode: mapped.statusCode,
+    };
     if (mapped.statusCode >= 500) {
       logger.error("Unhandled request error", logMeta);
     } else {

@@ -38,6 +38,9 @@ vi.mock("@aws-sdk/client-cognito-identity-provider", () => ({
   InitiateAuthCommand: class {
     constructor(public params: any) {}
   },
+  RespondToAuthChallengeCommand: class {
+    constructor(public params: any) {}
+  },
 }));
 
 vi.mock("../../utils/emailTemplate", () => ({
@@ -72,6 +75,7 @@ import {
   getProfile,
   updateProfile,
   listProfiles,
+  lookupProfilesByEmail,
   getDeleteRequirements,
   deleteAccount,
 } from "./userProfile";
@@ -368,10 +372,95 @@ describe("user profile handlers", () => {
       expect(list[0].nombre).toBe("Acme Corp");
     });
 
+    it("should return public sanitized fields to unauthenticated callers", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Items: [
+          {
+            PK: "USER#org-1",
+            tipoUsuario: "ORGANIZACION",
+            nombreComercial: "Acme",
+            email: "hr@acme.com",
+            cvUrl: "https://bucket/uploads/resumes/org-1/cv.pdf",
+            telefono: "5555555555",
+            linkedGoogleSub: "google-sub",
+            suspensionReason: "privado",
+          },
+        ],
+      });
+
+      const res = await listProfiles(
+        { headers: {}, queryStringParameters: { tipoUsuario: "ORGANIZACION" } } as any,
+        {} as any,
+        () => {},
+      );
+      expect(res.statusCode).toBe(200);
+      const list = JSON.parse(res.body);
+      expect(list).toHaveLength(1);
+      expect(list[0]).toMatchObject({ id: "org-1", nombreComercial: "Acme" });
+      expect(list[0].email).toBeUndefined();
+      expect(list[0].cvUrl).toBeUndefined();
+      expect(list[0].telefono).toBeUndefined();
+      expect(list[0].linkedGoogleSub).toBeUndefined();
+      expect(list[0].suspensionReason).toBeUndefined();
+    });
+
     it("should return 500 on database error", async () => {
       mockDynamoSend.mockRejectedValueOnce(new Error("List error"));
       const res = await listProfiles({} as any, {} as any, () => {});
       expect(res.statusCode).toBe(500);
+    });
+  });
+
+  describe("lookupProfilesByEmail", () => {
+    it("should return only minimal auth-flow fields for an exact email match", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Items: [
+          {
+            PK: "USER#native-1",
+            id: "native-1",
+            nombre: "Ana",
+            tipoUsuario: "ORGANIZACION",
+            email: "Ana@Empresa.com",
+            origenRegistro: "DIRECTO",
+            linkedGoogleSub: "",
+            cvUrl: "https://bucket/cv.pdf",
+            telefono: "555",
+          },
+          {
+            PK: "USER#other",
+            id: "other",
+            email: "otro@empresa.com",
+            tipoUsuario: "CANDIDATO",
+          },
+        ],
+      });
+
+      const res = await lookupProfilesByEmail(
+        { body: JSON.stringify({ email: "ana@empresa.com" }) } as any,
+        {} as any,
+        () => {},
+      );
+      expect(res.statusCode).toBe(200);
+      const matches = JSON.parse(res.body);
+      expect(matches).toHaveLength(1);
+      expect(matches[0]).toEqual({
+        id: "native-1",
+        PK: "USER#native-1",
+        nombre: "Ana",
+        tipoUsuario: "ORGANIZACION",
+        email: "Ana@Empresa.com",
+        origenRegistro: "DIRECTO",
+        linkedGoogleSub: "",
+      });
+    });
+
+    it("should return 400 when neither email nor googleSub is provided", async () => {
+      const res = await lookupProfilesByEmail(
+        { body: JSON.stringify({}) } as any,
+        {} as any,
+        () => {},
+      );
+      expect(res.statusCode).toBe(400);
     });
   });
 
@@ -763,6 +852,86 @@ describe("user profile handlers", () => {
         expect(mockSendStyledEmail).toHaveBeenCalledWith(
           expect.objectContaining({ to: "gonly@example.com" }),
         );
+      } finally {
+        spy.mockRestore();
+        if (prevPool === undefined) delete process.env.COGNITO_USER_POOL_ID;
+        else process.env.COGNITO_USER_POOL_ID = prevPool;
+        if (prevClient === undefined) delete process.env.COGNITO_CLIENT_ID;
+        else process.env.COGNITO_CLIENT_ID = prevClient;
+      }
+    });
+
+    it("should support MFA challenge when deleting an account with TOTP enabled", async () => {
+      mockCognitoSend.mockReset();
+      mockSendStyledEmail.mockReset();
+      mockSendStyledEmail.mockResolvedValue({});
+      mockS3Send.mockReset();
+      mockS3Send.mockResolvedValue({ Contents: [], IsTruncated: false });
+      const prevPool = process.env.COGNITO_USER_POOL_ID;
+      const prevClient = process.env.COGNITO_CLIENT_ID;
+      process.env.COGNITO_USER_POOL_ID = "us-east-1_TestPool";
+      process.env.COGNITO_CLIENT_ID = "client-123";
+      const spy = vi.spyOn(authHelper, "getVerifier").mockReturnValue(null);
+
+      mockCognitoSend.mockImplementation(async (cmd: any) => {
+        const name = cmd.constructor.name;
+        if (name === "ListUsersCommand") {
+          return { Users: [{ Username: "mfa@example.com", UserStatus: "CONFIRMED" }] };
+        }
+        if (name === "InitiateAuthCommand") {
+          return { ChallengeName: "SOFTWARE_TOKEN_MFA", Session: "session-1" };
+        }
+        if (name === "RespondToAuthChallengeCommand") {
+          return { AuthenticationResult: { AccessToken: "ok" } };
+        }
+        return {};
+      });
+      mockDynamoSend.mockImplementation(async (cmd: any) => {
+        const name = cmd.constructor.name;
+        if (name === "GetCommand") {
+          return {
+            Item: {
+              PK: "USER#u-mfa",
+              SK: "PROFILE",
+              usuarioUuid: "u-mfa",
+              tipoUsuario: "CANDIDATO",
+              origenRegistro: "DIRECTO",
+              email: "mfa@example.com",
+            },
+          };
+        }
+        if (name === "QueryCommand") return { Items: [] };
+        return {};
+      });
+
+      try {
+        const baseEvent = {
+          pathParameters: { id: "u-mfa" },
+          headers: { "x-user-id": "u-mfa", "x-user-email": "mfa@example.com" },
+        };
+        const missingCode = await deleteAccount(
+          { ...baseEvent, body: JSON.stringify({ password: "CorrectPassword!" }) } as any,
+          {} as any,
+          () => {},
+        );
+        expect(missingCode.statusCode).toBe(401);
+        const missingBody = JSON.parse(missingCode.body);
+        expect(missingBody.code).toBe("MFA_REQUIRED");
+
+        const withCode = await deleteAccount(
+          {
+            ...baseEvent,
+            body: JSON.stringify({ password: "CorrectPassword!", mfaCode: "123456" }),
+          } as any,
+          {} as any,
+          () => {},
+        );
+        expect(withCode.statusCode).toBe(200);
+        const respondCall = mockCognitoSend.mock.calls.find(
+          (call) => call[0].constructor.name === "RespondToAuthChallengeCommand",
+        );
+        expect(respondCall).toBeDefined();
+        expect(respondCall![0].params.ChallengeResponses.SOFTWARE_TOKEN_MFA_CODE).toBe("123456");
       } finally {
         spy.mockRestore();
         if (prevPool === undefined) delete process.env.COGNITO_USER_POOL_ID;

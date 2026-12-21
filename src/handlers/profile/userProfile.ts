@@ -5,6 +5,7 @@ export {
   getProfile,
   updateProfile,
   listProfiles,
+  lookupProfilesByEmail,
   isProfileOwner,
 } from "../../modules/identity/presentation/profile.controller";
 export {

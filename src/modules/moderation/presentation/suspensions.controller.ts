@@ -1,4 +1,5 @@
 import type { APIGatewayProxyHandler, DynamoDBStreamEvent } from "aws-lambda";
+import { serverErrorResponse } from "../../../shared/http";
 import {
   DeleteCommand,
   GetCommand,
@@ -192,7 +193,7 @@ export const initiateSuspension: APIGatewayProxyHandler = async (event) => {
       reason,
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -328,7 +329,7 @@ export const cancelSuspension: APIGatewayProxyHandler = async (event) => {
       status: "Activa",
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -477,7 +478,7 @@ export const confirmSuspension: APIGatewayProxyHandler = async (event) => {
       status: "Suspendida",
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -518,7 +519,7 @@ export const getSuspensionStatus: APIGatewayProxyHandler = async (event) => {
       createdAt: str(graceItem?.createdAt) || str(profile.updatedAt) || null,
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
