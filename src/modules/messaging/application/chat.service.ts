@@ -6,9 +6,9 @@ import { logger } from "../../../shared/logging";
 import { newId } from "../../../shared/ids";
 import { nowIso } from "../../../shared/time";
 import { createOfflineChatNotification } from "../../notifications/application/offline-notification.service";
+import { NotificationService } from "../../notifications/application/notification.service";
 import { UploadAccessService } from "../../storage/application/upload-access.service";
 import { getSupportConversationLock } from "../../../utils/supportLock";
-import { sendPushToUser } from "../../../utils/webPushService";
 import { notifyAllModerators } from "../../../utils/moderatorNotifier";
 import type {
   AppealMessage,
@@ -151,6 +151,7 @@ export class ChatService {
   private readonly tableName: string;
   private readonly broadcaster: WebSocketBroadcaster;
   private readonly uploadAccess: UploadAccessService;
+  private readonly notifications: NotificationService;
 
   constructor(deps: Partial<ChatServiceDeps> = {}) {
     const defaults = getRepositoryDeps();
@@ -158,6 +159,10 @@ export class ChatService {
     this.tableName = deps.tableName ?? defaults.tableName;
     this.broadcaster = deps.broadcaster ?? webSocketBroadcaster;
     this.uploadAccess = new UploadAccessService({
+      client: this.client,
+      tableName: this.tableName,
+    });
+    this.notifications = new NotificationService({
       client: this.client,
       tableName: this.tableName,
     });
@@ -850,7 +855,6 @@ export class ChatService {
         ticketSubject: str(ticket.subject),
         senderName: resolvedSenderName,
         text,
-        timestamp,
         isMod,
       });
     }
@@ -901,42 +905,19 @@ export class ChatService {
     ticketSubject: string;
     senderName: string;
     text: string;
-    timestamp: string;
     isMod: boolean;
   }): Promise<void> {
-    const { ticket, ticketId, ticketUserId, ticketSubject, senderName, text, timestamp, isMod } =
-      args;
+    const { ticket, ticketId, ticketUserId, ticketSubject, senderName, text, isMod } = args;
 
     if (isMod) {
-      const notifId = newId();
       const title = "Respuesta de Soporte JobNet 💬";
-      await this.client.send(
-        new PutCommand({
-          TableName: this.tableName,
-          Item: {
-            ...Keys.user(ticketUserId),
-            ...Keys.notification(ticketUserId, timestamp, notifId),
-            id: notifId,
-            type: "SUPPORT_TICKET_REPLY",
-            title,
-            message: `El moderador ${senderName} ha respondido a tu ticket: "${ticketSubject}".`,
-            ticketId,
-            url: "/support",
-            createdAt: timestamp,
-            read: false,
-          },
-        }),
-      );
-      await sendPushToUser(ticketUserId, {
+      await this.notifications.create({
+        userId: ticketUserId,
         title,
-        body: `El moderador ha respondido a tu reporte: "${ticketSubject}".`,
+        message: `El moderador ${senderName} ha respondido a tu ticket: "${ticketSubject}".`,
+        type: "SUPPORT_TICKET_REPLY",
         url: "/support",
-        data: { type: "SUPPORT_TICKET_REPLY", ticketId },
-      }).catch((e: unknown) => {
-        log.warn("Failed to send push to ticket owner", {
-          ticketId,
-          error: e instanceof Error ? e.message : String(e),
-        });
+        extra: { ticketId },
       });
       return;
     }
@@ -944,42 +925,14 @@ export class ChatService {
     const preview = text.substring(0, 80);
     const assignedModId = str(ticket.assignedModeratorId);
     if (assignedModId) {
-      const modNotifId = newId();
       const title = `Nuevo mensaje en ticket: "${ticketSubject}"`;
-      await this.client
-        .send(
-          new PutCommand({
-            TableName: this.tableName,
-            Item: {
-              ...Keys.user(assignedModId),
-              ...Keys.notification(assignedModId, timestamp, modNotifId),
-              id: modNotifId,
-              type: "SUPPORT_TICKET_USER_MESSAGE",
-              title,
-              message: `${senderName}: ${preview}`,
-              ticketId,
-              url: "/mod/support",
-              createdAt: timestamp,
-              read: false,
-            },
-          }),
-        )
-        .catch((e: unknown) => {
-          log.warn("Failed to save in-app notif for assigned moderator", {
-            ticketId,
-            error: e instanceof Error ? e.message : String(e),
-          });
-        });
-      await sendPushToUser(assignedModId, {
+      await this.notifications.create({
+        userId: assignedModId,
         title,
-        body: `${senderName}: ${preview}`,
+        message: `${senderName}: ${preview}`,
+        type: "SUPPORT_TICKET_USER_MESSAGE",
         url: "/mod/support",
-        data: { type: "SUPPORT_TICKET_USER_MESSAGE", ticketId },
-      }).catch((e: unknown) => {
-        log.warn("Failed to push to assigned moderator", {
-          ticketId,
-          error: e instanceof Error ? e.message : String(e),
-        });
+        extra: { ticketId },
       });
     } else {
       await notifyAllModerators({

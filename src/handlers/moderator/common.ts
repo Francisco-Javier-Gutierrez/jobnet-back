@@ -12,7 +12,7 @@ import { buildCorsHeaders } from "../../shared/http/cors";
 import { Keys, pk, Prefix } from "../../shared/db/keys";
 import { newId } from "../../shared/ids";
 import { logger } from "../../shared/logging";
-import { sendPushToUser } from "../../utils/webPushService";
+import { notificationService } from "../../modules/notifications/application/notification.service";
 import { isPublicEmailDomain } from "../../utils/domainVerifier";
 import { sendStyledJobNetEmail } from "../../utils/emailTemplate";
 import {
@@ -389,38 +389,22 @@ export async function executeOrgSuspensionInitiation(
   );
 
   // 4. Crear notificación oficial con botón de apelar para la empresa
-  const notifId = newId();
-  await docClient.send(
-    new PutCommand({
-      TableName: tableName,
-      Item: {
-        PK: `USER#${companyId}`,
-        SK: `NOTIFICATION#${timestamp}#${notifId}`,
-        id: notifId,
-        type: "SUSPENSION_NOTICE",
-        title: "Notificación Oficial de Infracción y Proceso de Suspensión",
-        message: `Su cuenta ha entrado en estado de Revisión debido a: ${reason}. Dispone de un periodo de gracia hasta el ${new Date(
-          gracePeriodEnd,
-        ).toLocaleDateString()} para apelar la decisión a través del chat directo de soporte.`,
-        reason,
-        gracePeriodEnd,
-        createdAt: timestamp,
-        read: false,
-        actionRequired: true,
-        actionType: "APPEAL_SUSPENSION",
-        companyId,
-        url: "/notifications",
-      },
-    }),
-  );
-
-  // Disparar Web Push
-  sendPushToUser(companyId, {
-    title: "Aviso Oficial de Infracción y Revisión ⚠️",
-    body: `Su cuenta ha entrado en estado de Revisión debido a: ${reason}. Dispone de un periodo de gracia para apelar.`,
+  await notificationService.create({
+    userId: companyId,
+    type: "SUSPENSION_NOTICE",
+    title: "Notificación Oficial de Infracción y Proceso de Suspensión",
+    message: `Su cuenta ha entrado en estado de Revisión debido a: ${reason}. Dispone de un periodo de gracia hasta el ${new Date(
+      gracePeriodEnd,
+    ).toLocaleDateString()} para apelar la decisión a través del chat directo de soporte.`,
     url: "/notifications",
-    data: { type: "SUSPENSION_NOTICE", companyId },
-  }).catch((err) => console.error("Error sending push for suspension process:", err));
+    extra: {
+      reason,
+      gracePeriodEnd,
+      actionRequired: true,
+      actionType: "APPEAL_SUSPENSION",
+      companyId,
+    },
+  });
 
   // 5. Enviar correo electrónico oficial por SES (Fase 1)
   await sendEmailToCompany(

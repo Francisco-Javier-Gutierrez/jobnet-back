@@ -1,11 +1,7 @@
-import { PutCommand } from "@aws-sdk/lib-dynamodb";
 import { getRepositoryDeps } from "../../../infrastructure/aws/dynamo.client";
 import type { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
-import { Keys } from "../../../shared/db/keys";
-import { newId } from "../../../shared/ids";
 import { logger } from "../../../shared/logging";
-import { nowIso } from "../../../shared/time";
-import { sendPushToUser } from "../../../utils/webPushService";
+import { NotificationService } from "./notification.service";
 
 export interface OfflineNotificationInput {
   userId: string;
@@ -28,47 +24,25 @@ export function truncateOfflineMessage(message: string): string {
 }
 
 /**
- * Persists an offline chat notification (legacy shape `targetUrl`) and dispatches Web Push.
- * Kept separate from NotificationService during F7 to preserve the chat preview/truncation contract.
+ * Persists an offline chat notification through the canonical NotificationService
+ * (canonical `url` field + Web Push) while preserving the 80-character preview.
  */
 export async function createOfflineChatNotification(
   input: OfflineNotificationInput,
   deps: OfflineNotificationDeps = getRepositoryDeps(),
 ): Promise<void> {
   try {
-    const timestamp = nowIso();
-    const notifId = newId();
-    const bodyText = truncateOfflineMessage(input.message);
-
-    await deps.client.send(
-      new PutCommand({
-        TableName: deps.tableName,
-        Item: {
-          ...Keys.user(input.userId),
-          ...Keys.notification(input.userId, timestamp, notifId),
-          id: notifId,
-          type: "comment",
-          title: input.title,
-          message: bodyText,
-          createdAt: timestamp,
-          read: false,
-          targetUrl: input.url || "/notifications",
-        },
-      }),
-    );
-
-    try {
-      await sendPushToUser(input.userId, {
-        title: input.title || "JobNet",
-        body: bodyText,
-        url: input.url || "/notifications",
-      });
-    } catch (pushErr: unknown) {
-      log.error("Error sending offline push notification", {
-        userId: input.userId,
-        error: pushErr instanceof Error ? pushErr.message : String(pushErr),
-      });
-    }
+    const service = new NotificationService({
+      client: deps.client,
+      tableName: deps.tableName,
+    });
+    await service.create({
+      userId: input.userId,
+      title: input.title,
+      message: truncateOfflineMessage(input.message),
+      type: "comment",
+      url: input.url || "/notifications",
+    });
   } catch (err: unknown) {
     log.error("Error creating offline notification", {
       userId: input.userId,

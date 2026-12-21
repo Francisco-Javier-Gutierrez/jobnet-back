@@ -50,6 +50,7 @@ vi.mock("../../utils/moderatorNotifier", () => {
 vi.mock("../../utils/webPushService", () => {
   return {
     sendPushToUser: vi.fn().mockResolvedValue(true),
+    createUserNotification: vi.fn().mockResolvedValue("notif-1"),
   };
 });
 
@@ -63,7 +64,7 @@ import {
   resolveSupportTicket,
 } from "./tickets";
 import { notifyAllModerators } from "../../utils/moderatorNotifier";
-import { sendPushToUser } from "../../utils/webPushService";
+import { createUserNotification } from "../../utils/webPushService";
 
 const docClient = { send: mockDynamoSend };
 
@@ -215,7 +216,13 @@ describe("Support Tickets & Problem Reporting System", () => {
       expect(res.statusCode).toBe(201);
       const data = JSON.parse(res.body);
       expect(data.assignedModeratorId).toBe("mod-alpha");
-      expect(sendPushToUser).toHaveBeenCalledWith("cand-777", expect.anything());
+      expect(createUserNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: "cand-777",
+          type: "SUPPORT_TICKET_REPLY",
+        }),
+        expect.any(Object),
+      );
     });
 
     it("should accept 'message' property in body and persist both text and message", async () => {
@@ -353,7 +360,13 @@ describe("Support Tickets & Problem Reporting System", () => {
 
       const res = (await resolveSupportTicket(event, {} as any, () => {})) as any;
       expect(res.statusCode).toBe(200);
-      expect(sendPushToUser).toHaveBeenCalledWith("user-456", expect.anything());
+      expect(createUserNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: "user-456",
+          type: "SUPPORT_TICKET_RESOLVED",
+        }),
+        expect.any(Object),
+      );
     });
 
     it("should reject messages with 403 when ticket status is RESUELTO (solo lectura)", async () => {

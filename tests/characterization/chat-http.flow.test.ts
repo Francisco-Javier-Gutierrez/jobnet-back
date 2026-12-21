@@ -6,7 +6,34 @@ const dynamoHolder = vi.hoisted(() => ({ fake: null as unknown as FakeDynamo }))
 const apiGwSend = vi.hoisted(() => vi.fn().mockResolvedValue({}));
 const pushMocks = vi.hoisted(() => ({
   sendPushToUser: vi.fn().mockResolvedValue({ sent: 0, failed: 0, removed: 0 }),
-  createUserNotification: vi.fn().mockResolvedValue("notif-1"),
+  createUserNotification: vi.fn(
+    async (params: {
+      userId: string;
+      type?: string;
+      title?: string;
+      message?: string;
+      url?: string;
+      extra?: Record<string, unknown>;
+    }) => {
+      const now = new Date().toISOString();
+      const id = "notif-1";
+      dynamoHolder.fake.seed([
+        {
+          PK: `USER#${params.userId}`,
+          SK: `NOTIFICATION#${now}#${id}`,
+          id,
+          type: params.type,
+          title: params.title,
+          message: params.message,
+          url: params.url,
+          createdAt: now,
+          read: false,
+          ...(params.extra ?? {}),
+        },
+      ]);
+      return id;
+    },
+  ),
 }));
 
 vi.mock("@aws-sdk/client-dynamodb", () => ({
@@ -102,7 +129,13 @@ describe("characterization: HTTP chat flow (1:1 job conversation)", () => {
       .all()
       .filter((item) => item.PK === "USER#org-1" && String(item.SK).startsWith("NOTIFICATION#"));
     expect(notifications).toHaveLength(1);
-    expect(pushMocks.sendPushToUser).toHaveBeenCalled();
+    expect(pushMocks.createUserNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: "org-1",
+        type: "comment",
+      }),
+      expect.any(Object),
+    );
   });
 
   it("rejects messages from users that are not participants of the conversation", async () => {

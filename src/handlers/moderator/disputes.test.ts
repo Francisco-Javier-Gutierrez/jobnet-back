@@ -1,12 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { mockDynamoSend, mockSesSend, mockPushSend } = vi.hoisted(() => {
-  return {
-    mockDynamoSend: vi.fn(),
-    mockSesSend: vi.fn(),
-    mockPushSend: vi.fn(),
-  };
-});
+const { mockDynamoSend, mockSesSend, mockPushSend, mockCreateUserNotification } = vi.hoisted(
+  () => {
+    return {
+      mockDynamoSend: vi.fn(),
+      mockSesSend: vi.fn(),
+      mockPushSend: vi.fn(),
+      mockCreateUserNotification: vi.fn().mockResolvedValue("notif-1"),
+    };
+  },
+);
 
 vi.mock("@aws-sdk/client-dynamodb", () => ({
   DynamoDBClient: class {},
@@ -30,6 +33,7 @@ vi.mock("@aws-sdk/client-apigatewaymanagementapi", () => ({
 
 vi.mock("../../utils/webPushService", () => ({
   sendPushToUser: mockPushSend.mockResolvedValue({}),
+  createUserNotification: mockCreateUserNotification,
 }));
 
 vi.mock("@aws-sdk/lib-dynamodb", () => ({
@@ -120,11 +124,7 @@ describe("Auditoría de Mensajería para Disputas (Moderador)", () => {
 
       // 2. UpdateCommand (incident status -> AUDITORIA)
       mockDynamoSend.mockResolvedValueOnce({});
-      // 3. PutCommand (candidate notification)
-      mockDynamoSend.mockResolvedValueOnce({});
-      // 4. PutCommand (company notification)
-      mockDynamoSend.mockResolvedValueOnce({});
-      // 5. GetCommand (company profile for SES email)
+      // 3. GetCommand (company profile for SES email)
       mockDynamoSend.mockResolvedValueOnce({
         Item: {
           PK: "USER#org-tech-corp",
@@ -154,17 +154,17 @@ describe("Auditoría de Mensajería para Disputas (Moderador)", () => {
       expect(body.auditState).toBe("AUDIT_ACTIVE");
       expect(body.supervisionStatus).toBe("UNDER_AUDIT");
 
-      // Verify push dispatched to candidate and company
-      expect(mockPushSend).toHaveBeenCalledTimes(2);
-      expect(mockPushSend).toHaveBeenCalledWith(
-        "cand-maria-77",
+      // Verify notification dispatched to candidate and company
+      expect(mockCreateUserNotification).toHaveBeenCalledTimes(2);
+      expect(mockCreateUserNotification).toHaveBeenCalledWith(
         expect.objectContaining({
+          userId: "cand-maria-77",
           title: expect.stringContaining("Canal Supervisado"),
         }),
       );
-      expect(mockPushSend).toHaveBeenCalledWith(
-        "org-tech-corp",
+      expect(mockCreateUserNotification).toHaveBeenCalledWith(
         expect.objectContaining({
+          userId: "org-tech-corp",
           title: expect.stringContaining("Apertura de Auditoría"),
         }),
       );
@@ -294,17 +294,14 @@ describe("Auditoría de Mensajería para Disputas (Moderador)", () => {
       mockDynamoSend.mockResolvedValueOnce({}); // UpdateCommand company profile
       mockDynamoSend.mockResolvedValueOnce({}); // PutCommand grace period
       mockDynamoSend.mockResolvedValueOnce({}); // PutCommand appeal chat initial msg
-      mockDynamoSend.mockResolvedValueOnce({}); // PutCommand notification company
       mockDynamoSend.mockResolvedValueOnce({
         Item: { email: "hr@tech.com", nombreComercial: "Tech Corp" },
       }); // GetCommand company profile for email
       mockDynamoSend.mockResolvedValueOnce({}); // saveAuditLog (suspension)
 
-      // 3. Candidate resolution notification
+      // 3. Update incident status to RESUELTO & AUDIT_CONCLUDED
       mockDynamoSend.mockResolvedValueOnce({});
-      // 4. Update incident status to RESUELTO & AUDIT_CONCLUDED
-      mockDynamoSend.mockResolvedValueOnce({});
-      // 5. saveAuditLog (dictum)
+      // 4. saveAuditLog (dictum)
       mockDynamoSend.mockResolvedValueOnce({});
 
       const res: any = await submitIncidentAuditDictum(
@@ -325,7 +322,7 @@ describe("Auditoría de Mensajería para Disputas (Moderador)", () => {
       const body = JSON.parse(res.body);
       expect(body.success).toBe(true);
       expect(body.dictum).toBe("SANCION_ORGANIZACION");
-      expect(mockPushSend).toHaveBeenCalled();
+      expect(mockCreateUserNotification).toHaveBeenCalled();
     });
 
     it("should record ADVERTENCIA dictum successfully", async () => {
@@ -337,10 +334,6 @@ describe("Auditoría de Mensajería para Disputas (Moderador)", () => {
         },
       });
 
-      // Warning notification put
-      mockDynamoSend.mockResolvedValueOnce({});
-      // Candidate notification put
-      mockDynamoSend.mockResolvedValueOnce({});
       // Incident update
       mockDynamoSend.mockResolvedValueOnce({});
       // saveAuditLog
@@ -362,7 +355,7 @@ describe("Auditoría de Mensajería para Disputas (Moderador)", () => {
       expect(res.statusCode).toBe(200);
       const body = JSON.parse(res.body);
       expect(body.dictum).toBe("ADVERTENCIA");
-      expect(mockPushSend).toHaveBeenCalledTimes(2);
+      expect(mockCreateUserNotification).toHaveBeenCalledTimes(2);
     });
 
     it("should record DESESTIMADA dictum and dispatch resolution notifications to BOTH candidate and company", async () => {
@@ -376,9 +369,7 @@ describe("Auditoría de Mensajería para Disputas (Moderador)", () => {
         },
       });
 
-      // 1. PutCommand company resolution notification
-      mockDynamoSend.mockResolvedValueOnce({});
-      // 2. GetCommand company profile (sendEmailToCompany)
+      // 1. GetCommand company profile (sendEmailToCompany)
       mockDynamoSend.mockResolvedValueOnce({
         Item: {
           PK: "USER#org-tech-corp",
@@ -387,11 +378,9 @@ describe("Auditoría de Mensajería para Disputas (Moderador)", () => {
           nombreComercial: "Tech Corp Latam",
         },
       });
-      // 3. PutCommand candidate resolution notification
+      // 2. UpdateCommand incident status
       mockDynamoSend.mockResolvedValueOnce({});
-      // 4. UpdateCommand incident status
-      mockDynamoSend.mockResolvedValueOnce({});
-      // 5. saveAuditLog
+      // 3. saveAuditLog
       mockDynamoSend.mockResolvedValueOnce({});
 
       const res: any = await submitIncidentAuditDictum(
@@ -410,16 +399,16 @@ describe("Auditoría de Mensajería para Disputas (Moderador)", () => {
       expect(res.statusCode).toBe(200);
       const body = JSON.parse(res.body);
       expect(body.dictum).toBe("DESESTIMADA");
-      expect(mockPushSend).toHaveBeenCalledTimes(2);
-      expect(mockPushSend).toHaveBeenCalledWith(
-        "org-tech-corp",
+      expect(mockCreateUserNotification).toHaveBeenCalledTimes(2);
+      expect(mockCreateUserNotification).toHaveBeenCalledWith(
         expect.objectContaining({
+          userId: "org-tech-corp",
           title: expect.stringContaining("Incidencia Desestimada"),
         }),
       );
-      expect(mockPushSend).toHaveBeenCalledWith(
-        "cand-juan-55",
+      expect(mockCreateUserNotification).toHaveBeenCalledWith(
         expect.objectContaining({
+          userId: "cand-juan-55",
           title: expect.stringContaining("Resolución de Incidencia"),
         }),
       );

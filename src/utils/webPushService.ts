@@ -1,6 +1,7 @@
 import webpush from "web-push";
 import crypto from "crypto";
 import { QueryCommand, PutCommand, DeleteCommand, GetCommand } from "@aws-sdk/lib-dynamodb";
+import type { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { docClient, tableName } from "../handlers/profile/common";
 import { newId } from "../shared/ids";
 import { parseUserAgent } from "../modules/notifications/application/user-agent";
@@ -217,27 +218,30 @@ export interface CreateNotificationParams {
   extra?: Record<string, any>;
 }
 
+export interface CreateNotificationDeps {
+  client?: DynamoDBDocumentClient;
+  tableName?: string;
+}
+
 /**
  * Guarda una notificación en DynamoDB (para el historial in-app en /notifications)
  * y además despacha automáticamente la notificación Web Push al navegador del usuario.
  */
-export async function createUserNotification({
-  userId,
-  title,
-  message,
-  type = "system",
-  url = "/notifications",
-  extra = {},
-}: CreateNotificationParams): Promise<string> {
+export async function createUserNotification(
+  { userId, title, message, type = "system", url = "/notifications", extra = {} }: CreateNotificationParams,
+  deps: CreateNotificationDeps = {},
+): Promise<string> {
   const timestamp = new Date().toISOString();
   const notifId = newId();
   const truncatedMessage =
     message && message.length > 120 ? message.substring(0, 117) + "..." : message;
+  const dbClient = deps.client ?? docClient;
+  const dbTable = deps.tableName ?? tableName;
 
   try {
-    await docClient.send(
+    await dbClient.send(
       new PutCommand({
-        TableName: tableName,
+        TableName: dbTable,
         Item: {
           ...extra,
           PK: `USER#${userId}`,

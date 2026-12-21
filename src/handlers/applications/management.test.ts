@@ -331,7 +331,6 @@ describe("applications management handlers", () => {
         Item: { titulo: "Senior Developer", company: "Meta" },
       }); // Get vacancy
       mockDynamoSend.mockResolvedValueOnce({}); // Put chat message
-      mockDynamoSend.mockResolvedValueOnce({}); // Put in-app notification
 
       const res = await updateApplicationStatus(
         {
@@ -368,7 +367,6 @@ describe("applications management handlers", () => {
       mockDynamoSend.mockResolvedValueOnce({
         Item: { titulo: "Senior Developer", company: "Meta" },
       });
-      mockDynamoSend.mockResolvedValueOnce({});
 
       const res1 = await updateApplicationStatus(
         {
@@ -392,7 +390,6 @@ describe("applications management handlers", () => {
       mockDynamoSend.mockResolvedValueOnce({
         Item: { titulo: "Senior Developer", company: "Meta" },
       });
-      mockDynamoSend.mockResolvedValueOnce({});
 
       const res2 = await updateApplicationStatus(
         {
@@ -416,7 +413,6 @@ describe("applications management handlers", () => {
       mockDynamoSend.mockResolvedValueOnce({
         Item: { titulo: "Dev", company: "Meta" },
       });
-      mockDynamoSend.mockResolvedValueOnce({});
       mockSESSend.mockRejectedValueOnce(new Error("SES Error 1"));
 
       await updateApplicationStatus(
@@ -438,7 +434,6 @@ describe("applications management handlers", () => {
       mockDynamoSend.mockResolvedValueOnce({
         Item: { titulo: "Dev", company: "Meta" },
       });
-      mockDynamoSend.mockResolvedValueOnce({});
       mockSESSend.mockRejectedValueOnce(new Error("SES Error 2"));
 
       await updateApplicationStatus(
@@ -460,7 +455,6 @@ describe("applications management handlers", () => {
       mockDynamoSend.mockResolvedValueOnce({
         Item: { titulo: "Dev", company: "Meta" },
       });
-      mockDynamoSend.mockResolvedValueOnce({});
       mockSESSend.mockRejectedValueOnce(new Error("SES Error 3"));
 
       await updateApplicationStatus(
@@ -482,7 +476,6 @@ describe("applications management handlers", () => {
       mockDynamoSend.mockResolvedValueOnce({
         Item: { titulo: "Dev", company: "Meta" },
       });
-      mockDynamoSend.mockResolvedValueOnce({});
       mockSESSend.mockRejectedValueOnce(new Error("SES Error 4"));
 
       const res = await updateApplicationStatus(

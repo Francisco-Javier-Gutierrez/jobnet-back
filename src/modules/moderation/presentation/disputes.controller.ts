@@ -1,16 +1,15 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
 import { serverErrorResponse } from "../../../shared/http";
-import { GetCommand, PutCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { getEnv } from "../../../config/env";
 import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
 import { Keys } from "../../../shared/db/keys";
 import { jsonResponse, parseJsonBody } from "../../../shared/http";
-import { newId } from "../../../shared/ids";
 import { logger } from "../../../shared/logging";
 import { nowIso } from "../../../shared/time";
 import { safeIdSchema } from "../../../shared/validation";
 import { extractAuthContext, isPrivilegedAuth } from "../../../utils/authHelper";
-import { sendPushToUser } from "../../../utils/webPushService";
+import { notificationService } from "../../notifications/application/notification.service";
 import {
   executeOrgSuspensionInitiation,
   resolveChatIncidentParties,
@@ -38,15 +37,6 @@ const isDictum = (value: unknown): value is Dictum =>
   value === "SANCION_EMPRESA" ||
   value === "ADVERTENCIA" ||
   value === "DESESTIMADA";
-
-const pushBestEffort = (userId: string, payload: Parameters<typeof sendPushToUser>[1]): void => {
-  void sendPushToUser(userId, payload).catch((err: unknown) => {
-    log.warn("Could not send moderation push notification", {
-      userId,
-      error: errorMessage(err),
-    });
-  });
-};
 
 /**
  * Fase 1: Notificación de Apertura de Auditoría
@@ -163,59 +153,31 @@ export const openIncidentAudit: APIGatewayProxyHandler = async (event) => {
     );
 
     // 3. Notificación formal al Candidato (In-app + Web Push)
-    const notifCandId = newId();
-    await docClient.send(
-      new PutCommand({
-        TableName: tableName,
-        Item: {
-          ...Keys.notification(targetCandidateId, timestamp, notifCandId),
-          id: notifCandId,
-          type: "AUDIT_CHANNEL_SUPERVISED",
-          title: "Aviso de Auditoría de Mensajería: Canal Supervisado 🛡️",
-          message: `Se ha admitido formalmente la incidencia #${incidentId.substring(0, 8)} por presunto ${infractionName.toLowerCase()} en la vacante "${jobTitle}". El canal de mensajería privada con "${companyName}" será revisado por Moderación.`,
-          incidentId,
-          jobId: parties.jobId,
-          url: auditChatUrl,
-          createdAt: timestamp,
-          read: false,
-          actionType: "AUDIT_OPENED",
-        },
-      }),
-    );
-
-    pushBestEffort(targetCandidateId, {
-      title: "Auditoría de Mensajería: Canal Supervisado 🛡️",
-      body: `El canal de mensajería para la vacante "${jobTitle}" entra en revisión supervisada por Moderación.`,
+    await notificationService.create({
+      userId: targetCandidateId,
+      type: "AUDIT_CHANNEL_SUPERVISED",
+      title: "Aviso de Auditoría de Mensajería: Canal Supervisado 🛡️",
+      message: `Se ha admitido formalmente la incidencia #${incidentId.substring(0, 8)} por presunto ${infractionName.toLowerCase()} en la vacante "${jobTitle}". El canal de mensajería privada con "${companyName}" será revisado por Moderación.`,
       url: auditChatUrl,
-      data: { type: "AUDIT_CHANNEL_SUPERVISED", incidentId },
+      extra: {
+        incidentId,
+        jobId: parties.jobId,
+        actionType: "AUDIT_OPENED",
+      },
     });
 
     // 4. Notificación formal a la Organización / Reclutador (In-app + Web Push + Email SES)
-    const notifOrgId = newId();
-    await docClient.send(
-      new PutCommand({
-        TableName: tableName,
-        Item: {
-          ...Keys.notification(targetCompanyId, timestamp, notifOrgId),
-          id: notifOrgId,
-          type: "AUDIT_CHANNEL_SUPERVISED",
-          title: "Notificación Oficial: Apertura de Auditoría de Mensajería ⚠️",
-          message: `Se ha admitido a trámite una controversia grave #${incidentId.substring(0, 8)} por presunto ${infractionName.toLowerCase()} en su vacante "${jobTitle}". El canal de mensajería privada entra en periodo de revisión supervisada mientras el equipo de moderación evalúa las evidencias.`,
-          incidentId,
-          jobId: parties.jobId,
-          url: auditChatUrl,
-          createdAt: timestamp,
-          read: false,
-          actionType: "AUDIT_OPENED",
-        },
-      }),
-    );
-
-    pushBestEffort(targetCompanyId, {
-      title: "Apertura de Auditoría de Mensajería Directa ⚠️",
-      body: `Su canal de mensajería entra en revisión supervisada por presunta infracción (${infractionName}).`,
+    await notificationService.create({
+      userId: targetCompanyId,
+      type: "AUDIT_CHANNEL_SUPERVISED",
+      title: "Notificación Oficial: Apertura de Auditoría de Mensajería ⚠️",
+      message: `Se ha admitido a trámite una controversia grave #${incidentId.substring(0, 8)} por presunto ${infractionName.toLowerCase()} en su vacante "${jobTitle}". El canal de mensajería privada entra en periodo de revisión supervisada mientras el equipo de moderación evalúa las evidencias.`,
       url: auditChatUrl,
-      data: { type: "AUDIT_CHANNEL_SUPERVISED", incidentId },
+      extra: {
+        incidentId,
+        jobId: parties.jobId,
+        actionType: "AUDIT_OPENED",
+      },
     });
 
     await sendEmailToCompany(
@@ -464,58 +426,23 @@ export const submitIncidentAuditDictum: APIGatewayProxyHandler = async (event) =
       );
     } else if (dictum === "ADVERTENCIA") {
       // Notificación de advertencia formal a la empresa
-      const notifAdvId = newId();
-      await docClient.send(
-        new PutCommand({
-          TableName: tableName,
-          Item: {
-            ...Keys.notification(companyId, timestamp, notifAdvId),
-            id: notifAdvId,
-            type: "FORMAL_WARNING",
-            title: "Amonestación Oficial de Moderación ⚠️",
-            message: `Tras concluir la auditoría del expediente #${incidentId.substring(0, 8)}, el equipo de moderación ha dictaminado una Advertencia Formal: "${notes}". Reincidir provocará la suspensión inmediata de la cuenta corporativa.`,
-            incidentId,
-            jobId: parties.jobId,
-            url: auditChatUrl,
-            createdAt: timestamp,
-            read: false,
-          },
-        }),
-      );
-
-      pushBestEffort(companyId, {
+      await notificationService.create({
+        userId: companyId,
+        type: "FORMAL_WARNING",
         title: "Amonestación Oficial de Moderación ⚠️",
-        body: `Dictamen de auditoría emitido: ${notes}`,
+        message: `Tras concluir la auditoría del expediente #${incidentId.substring(0, 8)}, el equipo de moderación ha dictaminado una Advertencia Formal: "${notes}". Reincidir provocará la suspensión inmediata de la cuenta corporativa.`,
         url: auditChatUrl,
-        data: { type: "FORMAL_WARNING", incidentId },
+        extra: { incidentId, jobId: parties.jobId },
       });
     } else if (dictum === "DESESTIMADA") {
       // Notificación formal a la empresa informando que la denuncia fue desestimada favorablemente
-      const notifOrgResId = newId();
-      await docClient.send(
-        new PutCommand({
-          TableName: tableName,
-          Item: {
-            ...Keys.notification(companyId, timestamp, notifOrgResId),
-            id: notifOrgResId,
-            type: "AUDIT_RESOLVED",
-            title: "Resolución Favorable: Incidencia Desestimada ✅",
-            message: `La auditoría de mensajería para el expediente #${incidentId.substring(0, 8)} (${jobTitle}) ha concluido favorablemente. El equipo de moderación ha determinado que no se cometieron infracciones y la incidencia ha sido desestimada sin sanción. Dictamen: "${notes || "Sin elementos probatorios de infracción"}".`,
-            incidentId,
-            dictum,
-            jobId: parties.jobId,
-            url: auditChatUrl,
-            createdAt: timestamp,
-            read: false,
-          },
-        }),
-      );
-
-      pushBestEffort(companyId, {
+      await notificationService.create({
+        userId: companyId,
+        type: "AUDIT_RESOLVED",
         title: "Resolución Favorable: Incidencia Desestimada ✅",
-        body: `La auditoría de mensajería #${incidentId.substring(0, 8)} concluyó favorablemente sin sanciones.`,
+        message: `La auditoría de mensajería para el expediente #${incidentId.substring(0, 8)} (${jobTitle}) ha concluido favorablemente. El equipo de moderación ha determinado que no se cometieron infracciones y la incidencia ha sido desestimada sin sanción. Dictamen: "${notes || "Sin elementos probatorios de infracción"}".`,
         url: auditChatUrl,
-        data: { type: "AUDIT_RESOLVED", incidentId, dictum },
+        extra: { incidentId, dictum, jobId: parties.jobId },
       });
 
       await sendEmailToCompany(
@@ -526,31 +453,13 @@ export const submitIncidentAuditDictum: APIGatewayProxyHandler = async (event) =
     }
 
     // 3. Notificación final al Candidato informando el resultado del dictamen
-    const notifResCandId = newId();
-    await docClient.send(
-      new PutCommand({
-        TableName: tableName,
-        Item: {
-          ...Keys.notification(candidateId, timestamp, notifResCandId),
-          id: notifResCandId,
-          type: "AUDIT_RESOLVED",
-          title: "Resolución de Incidencia y Dictamen Final ⚖️",
-          message: `La auditoría de mensajería para el expediente #${incidentId.substring(0, 8)} ha concluido. Dictamen emitido por Moderación: ${dictum === "SANCION_EMPRESA" ? "Sanción aplicada a la organización" : dictum === "ADVERTENCIA" ? "Amonestación formal emitida" : "Incidencia desestimada"}.`,
-          incidentId,
-          dictum,
-          jobId: parties.jobId,
-          url: auditChatUrl,
-          createdAt: timestamp,
-          read: false,
-        },
-      }),
-    );
-
-    pushBestEffort(candidateId, {
+    await notificationService.create({
+      userId: candidateId,
+      type: "AUDIT_RESOLVED",
       title: "Resolución de Incidencia y Dictamen Final ⚖️",
-      body: `La auditoría de mensajería #${incidentId.substring(0, 8)} ha concluido. Dictamen: ${dictum === "SANCION_EMPRESA" ? "Sanción aplicada a la organización" : dictum === "ADVERTENCIA" ? "Amonestación formal emitida" : "Incidencia desestimada"}.`,
+      message: `La auditoría de mensajería para el expediente #${incidentId.substring(0, 8)} ha concluido. Dictamen emitido por Moderación: ${dictum === "SANCION_EMPRESA" ? "Sanción aplicada a la organización" : dictum === "ADVERTENCIA" ? "Amonestación formal emitida" : "Incidencia desestimada"}.`,
       url: auditChatUrl,
-      data: { type: "AUDIT_RESOLVED", incidentId, dictum },
+      extra: { incidentId, dictum, jobId: parties.jobId },
     });
 
     // 4. Update incident status in DynamoDB

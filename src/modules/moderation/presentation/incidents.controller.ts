@@ -14,7 +14,7 @@ import type { LambdaHttpResponse } from "../../../shared/http";
 import { parseJsonBody } from "../../../shared/http";
 import { newId } from "../../../shared/ids";
 import { logger } from "../../../shared/logging";
-import { sendPushToUser } from "../../../utils/webPushService";
+import { notificationService } from "../../notifications/application/notification.service";
 import { sendStyledJobNetEmail } from "../../../utils/emailTemplate";
 import {
   extractAuthContext,
@@ -270,7 +270,6 @@ export const createIncident: APIGatewayProxyHandler = async (event) => {
 
     // Notificación en bandeja al denunciante confirmando que la incidencia será revisada por moderación
     if (targetType === "CHAT" && auth.userId) {
-      const notifRepId = newId();
       const repJobId = resolvedJobId || jobId || "";
       const repCandId = resolvedCandidateId || candidateId || "";
       const repChatUrl =
@@ -278,33 +277,18 @@ export const createIncident: APIGatewayProxyHandler = async (event) => {
           ? `/messages?jobId=${repJobId}&candidateId=${repCandId}`
           : "/messages";
 
-      await docClient.send(
-        new PutCommand({
-          TableName: tableName,
-          Item: {
-            ...Keys.notification(auth.userId, createdAt, notifRepId),
-            id: notifRepId,
-            type: "INCIDENT_REPORTED",
-            title: "Reporte Registrado: Incidencia en Revisión 📋",
-            message: `Hemos recibido tu reporte sobre la conversación asociada a "${resolvedJobTitle || jobTitle || targetTitle || "la vacante"}". La incidencia será revisada por el equipo de moderación.`,
-            incidentId: uuid,
-            jobId: repJobId,
-            companyId: resolvedCompanyId || companyId || "",
-            candidateId: repCandId,
-            url: repChatUrl,
-            createdAt,
-            read: false,
-          },
-        }),
-      );
-
-      void sendPushToUser(auth.userId, {
+      await notificationService.create({
+        userId: auth.userId,
+        type: "INCIDENT_REPORTED",
         title: "Reporte Registrado: Incidencia en Revisión 📋",
-        body: `Tu reporte sobre la conversación será revisado por Moderación.`,
+        message: `Hemos recibido tu reporte sobre la conversación asociada a "${resolvedJobTitle || jobTitle || targetTitle || "la vacante"}". La incidencia será revisada por el equipo de moderación.`,
         url: repChatUrl,
-        data: { type: "INCIDENT_REPORTED", incidentId: uuid },
-      }).catch((err: unknown) => {
-        log.warn("Could not send push notification to reporter", { error: errorMessage(err) });
+        extra: {
+          incidentId: uuid,
+          jobId: repJobId,
+          companyId: resolvedCompanyId || companyId || "",
+          candidateId: repCandId,
+        },
       });
     }
 
@@ -573,7 +557,6 @@ export const resolveIncident: APIGatewayProxyHandler = async (event) => {
       } catch (err: unknown) {
         return respond(400, { error: errorMessage(err) });
       }
-      const timestamp = new Date().toISOString();
       const chatCompanyId = parties.companyId;
       const targetCandidateId = parties.candidateId;
       const jobTitle = parties.jobTitle;
@@ -593,60 +576,32 @@ export const resolveIncident: APIGatewayProxyHandler = async (event) => {
         );
 
         // Notificación formal al Candidato (In-app + Push)
-        const notifCandId = newId();
-        await docClient.send(
-          new PutCommand({
-            TableName: tableName,
-            Item: {
-              ...Keys.notification(targetCandidateId, timestamp, notifCandId),
-              id: notifCandId,
-              type: "AUDIT_CHANNEL_SUPERVISED",
-              title: "Aviso de Auditoría de Mensajería: Canal Supervisado 🛡️",
-              message: `La conversación asociada a la vacante "${jobTitle}" será revisada por el equipo de moderación tras admitirse la incidencia.`,
-              incidentId,
-              jobId: parties.jobId,
-              url: auditChatUrl,
-              createdAt: timestamp,
-              read: false,
-              actionType: "AUDIT_OPENED",
-            },
-          }),
-        );
+        await notificationService.create({
+          userId: targetCandidateId,
+          type: "AUDIT_CHANNEL_SUPERVISED",
+          title: "Aviso de Auditoría de Mensajería: Canal Supervisado 🛡️",
+          message: `La conversación asociada a la vacante "${jobTitle}" será revisada por el equipo de moderación tras admitirse la incidencia.`,
+          url: auditChatUrl,
+          extra: {
+            incidentId,
+            jobId: parties.jobId,
+            actionType: "AUDIT_OPENED",
+          },
+        });
 
         // Notificación formal a la Empresa (In-app + Push)
-        const notifOrgId = newId();
-        await docClient.send(
-          new PutCommand({
-            TableName: tableName,
-            Item: {
-              ...Keys.notification(chatCompanyId, timestamp, notifOrgId),
-              id: notifOrgId,
-              type: "AUDIT_CHANNEL_SUPERVISED",
-              title: "Notificación Oficial: Conversación en Revisión ⚠️",
-              message: `El canal de mensajería asociado a la vacante "${jobTitle}" será revisado por el equipo de moderación debido a un reporte de presunta infracción.`,
-              incidentId,
-              jobId: parties.jobId,
-              url: auditChatUrl,
-              createdAt: timestamp,
-              read: false,
-              actionType: "AUDIT_OPENED",
-            },
-          }),
-        );
-
-        void sendPushToUser(targetCandidateId, {
-          title: "Auditoría de Mensajería: Canal Supervisado 🛡️",
-          body: `El canal de mensajería para la vacante "${jobTitle}" entra en revisión supervisada por Moderación.`,
+        await notificationService.create({
+          userId: chatCompanyId,
+          type: "AUDIT_CHANNEL_SUPERVISED",
+          title: "Notificación Oficial: Conversación en Revisión ⚠️",
+          message: `El canal de mensajería asociado a la vacante "${jobTitle}" será revisado por el equipo de moderación debido a un reporte de presunta infracción.`,
           url: auditChatUrl,
-          data: { type: "AUDIT_CHANNEL_SUPERVISED", incidentId },
-        }).catch(() => {});
-
-        void sendPushToUser(chatCompanyId, {
-          title: "Apertura de Auditoría de Mensajería Directa ⚠️",
-          body: `Su canal de mensajería para "${jobTitle}" entra en revisión supervisada.`,
-          url: auditChatUrl,
-          data: { type: "AUDIT_CHANNEL_SUPERVISED", incidentId },
-        }).catch(() => {});
+          extra: {
+            incidentId,
+            jobId: parties.jobId,
+            actionType: "AUDIT_OPENED",
+          },
+        });
       } else if (action === "approve") {
         await docClient.send(
           new UpdateCommand({
@@ -661,59 +616,31 @@ export const resolveIncident: APIGatewayProxyHandler = async (event) => {
           }),
         );
 
-        const notifCandId = newId();
-        await docClient.send(
-          new PutCommand({
-            TableName: tableName,
-            Item: {
-              ...Keys.notification(targetCandidateId, timestamp, notifCandId),
-              id: notifCandId,
-              type: "AUDIT_RESOLVED",
-              title: "Resolución de Incidencia: Caso Concluido ⚖️",
-              message: `La evaluación de la conversación asociada a la vacante "${jobTitle}" ha concluido. La incidencia ha sido desestimada sin sanción.`,
-              incidentId,
-              dictum: "DESESTIMADA",
-              jobId: parties.jobId,
-              url: auditChatUrl,
-              createdAt: timestamp,
-              read: false,
-            },
-          }),
-        );
-
-        const notifOrgId = newId();
-        await docClient.send(
-          new PutCommand({
-            TableName: tableName,
-            Item: {
-              ...Keys.notification(chatCompanyId, timestamp, notifOrgId),
-              id: notifOrgId,
-              type: "AUDIT_RESOLVED",
-              title: "Resolución Favorable: Incidencia Desestimada ✅",
-              message: `La evaluación de la conversación asociada a la vacante "${jobTitle}" ha concluido favorablemente sin sanción.`,
-              incidentId,
-              dictum: "DESESTIMADA",
-              jobId: parties.jobId,
-              url: auditChatUrl,
-              createdAt: timestamp,
-              read: false,
-            },
-          }),
-        );
-
-        void sendPushToUser(targetCandidateId, {
+        await notificationService.create({
+          userId: targetCandidateId,
+          type: "AUDIT_RESOLVED",
           title: "Resolución de Incidencia: Caso Concluido ⚖️",
-          body: `La incidencia de chat para "${jobTitle}" ha sido desestimada sin sanción.`,
+          message: `La evaluación de la conversación asociada a la vacante "${jobTitle}" ha concluido. La incidencia ha sido desestimada sin sanción.`,
           url: auditChatUrl,
-          data: { type: "AUDIT_RESOLVED", incidentId },
-        }).catch(() => {});
+          extra: {
+            incidentId,
+            dictum: "DESESTIMADA",
+            jobId: parties.jobId,
+          },
+        });
 
-        void sendPushToUser(chatCompanyId, {
+        await notificationService.create({
+          userId: chatCompanyId,
+          type: "AUDIT_RESOLVED",
           title: "Resolución Favorable: Incidencia Desestimada ✅",
-          body: `La incidencia de chat para "${jobTitle}" fue desestimada favorablemente.`,
+          message: `La evaluación de la conversación asociada a la vacante "${jobTitle}" ha concluido favorablemente sin sanción.`,
           url: auditChatUrl,
-          data: { type: "AUDIT_RESOLVED", incidentId },
-        }).catch(() => {});
+          extra: {
+            incidentId,
+            dictum: "DESESTIMADA",
+            jobId: parties.jobId,
+          },
+        });
       } else if (action === "block") {
         await docClient.send(
           new UpdateCommand({
@@ -736,32 +663,18 @@ export const resolveIncident: APIGatewayProxyHandler = async (event) => {
           operatorId,
         );
 
-        const notifCandId = newId();
-        await docClient.send(
-          new PutCommand({
-            TableName: tableName,
-            Item: {
-              ...Keys.notification(targetCandidateId, timestamp, notifCandId),
-              id: notifCandId,
-              type: "AUDIT_RESOLVED",
-              title: "Resolución de Incidencia: Sanción Aplicada ⚖️",
-              message: `La evaluación de la conversación asociada a la vacante "${jobTitle}" ha concluido. Se ha sancionado a la organización infractora.`,
-              incidentId,
-              dictum: "SANCION_EMPRESA",
-              jobId: parties.jobId,
-              url: auditChatUrl,
-              createdAt: timestamp,
-              read: false,
-            },
-          }),
-        );
-
-        void sendPushToUser(targetCandidateId, {
+        await notificationService.create({
+          userId: targetCandidateId,
+          type: "AUDIT_RESOLVED",
           title: "Resolución de Incidencia: Sanción Aplicada ⚖️",
-          body: `La incidencia de chat para "${jobTitle}" concluyó con sanción aplicada a la empresa.`,
+          message: `La evaluación de la conversación asociada a la vacante "${jobTitle}" ha concluido. Se ha sancionado a la organización infractora.`,
           url: auditChatUrl,
-          data: { type: "AUDIT_RESOLVED", incidentId },
-        }).catch(() => {});
+          extra: {
+            incidentId,
+            dictum: "SANCION_EMPRESA",
+            jobId: parties.jobId,
+          },
+        });
       }
 
       await saveAuditLog({
@@ -811,32 +724,13 @@ export const resolveIncident: APIGatewayProxyHandler = async (event) => {
 
         // RF-24 Fase 1 — Notificación de Resolución Desfavorable
         if (targetCompanyId) {
-          const notifId = newId();
-          await docClient.send(
-            new PutCommand({
-              TableName: tableName,
-              Item: {
-                ...Keys.notification(targetCompanyId, timestamp, notifId),
-                id: notifId,
-                type: "SUSPENSION_CONFIRMED",
-                title: "Resolución Desfavorable: Vacante Eliminada",
-                message: `Tras la evaluación de la apelación, la resolución ha sido en su contra y la vacante ha sido eliminada definitivamente del Job Board por infracción de normas.`,
-                url: "/notifications",
-                createdAt: timestamp,
-                read: false,
-              },
-            }),
-          );
-
-          void sendPushToUser(targetCompanyId, {
-            title: "Resolución Desfavorable: Vacante Eliminada 🚫",
-            body: "Tras la evaluación de la apelación, la vacante ha sido eliminada definitivamente por infracción de normas.",
+          await notificationService.create({
+            userId: targetCompanyId,
+            type: "SUSPENSION_CONFIRMED",
+            title: "Resolución Desfavorable: Vacante Eliminada",
+            message: `Tras la evaluación de la apelación, la resolución ha sido en su contra y la vacante ha sido eliminada definitivamente del Job Board por infracción de normas.`,
             url: "/notifications",
-            data: { type: "SUSPENSION_CONFIRMED" },
-          }).catch((err: unknown) => {
-            log.error("Error sending push for incident unfavorable resolution", {
-              error: errorMessage(err),
-            });
+            extra: { jobId },
           });
         }
 
@@ -930,7 +824,6 @@ export const resolveIncident: APIGatewayProxyHandler = async (event) => {
         // RF-23 Fase 1 — Pausar vacante para evaluación y notificar oficialmente
         const graceLimit = new Date();
         graceLimit.setDate(graceLimit.getDate() + 15);
-        const timestamp = new Date().toISOString();
         const ttlSeconds = Math.floor(graceLimit.getTime() / 1000);
 
         await docClient.send(
@@ -991,38 +884,20 @@ export const resolveIncident: APIGatewayProxyHandler = async (event) => {
           const jobTitle = str(vacancyItem.titulo) || "Vacante";
 
           // RF-23 Fase 1: Notificación in-app persistente
-          const notifId = newId();
-          await docClient.send(
-            new PutCommand({
-              TableName: tableName,
-              Item: {
-                ...Keys.notification(empresaUuid, timestamp, notifId),
-                id: notifId,
-                type: "SUSPENSION_NOTICE",
-                title: "Notificación Oficial: Vacante Pausada para Evaluación",
-                message: `Su publicación de empleo "${jobTitle}" ha sido pausada preventivamente por denuncias de infracción. Dispone de un periodo de gracia hasta el ${graceLimit.toLocaleDateString()} para presentar su apelación a través del soporte.`,
-                reason: incidentReason || "Evaluación preventiva por reportes acumulados",
-                gracePeriodEnd: graceLimit.toISOString(),
-                createdAt: timestamp,
-                read: false,
-                actionRequired: true,
-                actionType: "APPEAL_SUSPENSION",
-                companyId: empresaUuid,
-                url: "/notifications",
-              },
-            }),
-          );
-
-          void sendPushToUser(empresaUuid, {
-            title: "Aviso Oficial: Vacante Pausada ⚠️",
-            body: `Su vacante "${jobTitle}" ha sido pausada preventivamente por reportes. Ingrese a apelar.`,
+          await notificationService.create({
+            userId: empresaUuid,
+            type: "SUSPENSION_NOTICE",
+            title: "Notificación Oficial: Vacante Pausada para Evaluación",
+            message: `Su publicación de empleo "${jobTitle}" ha sido pausada preventivamente por denuncias de infracción. Dispone de un periodo de gracia hasta el ${graceLimit.toLocaleDateString()} para presentar su apelación a través del soporte.`,
             url: "/notifications",
-            data: {
-              type: "SUSPENSION_NOTICE",
+            extra: {
+              reason: incidentReason || "Evaluación preventiva por reportes acumulados",
+              gracePeriodEnd: graceLimit.toISOString(),
+              actionRequired: true,
+              actionType: "APPEAL_SUSPENSION",
               companyId: empresaUuid,
+              jobId,
             },
-          }).catch((err: unknown) => {
-            log.error("Error sending push for paused vacancy", { error: errorMessage(err) });
           });
 
           // Send warning email via SES
@@ -1089,33 +964,13 @@ export const resolveIncident: APIGatewayProxyHandler = async (event) => {
 
         // RF-24 Fase 1 — Notificación de Resolución Favorable (Approve)
         if (targetCompanyId) {
-          const timestamp = new Date().toISOString();
-          const notifId = newId();
-          await docClient.send(
-            new PutCommand({
-              TableName: tableName,
-              Item: {
-                ...Keys.notification(targetCompanyId, timestamp, notifId),
-                id: notifId,
-                type: "SUSPENSION_CANCELED",
-                title: "Resolución Favorable: Vacante Reactivada",
-                message: `La evaluación de su apelación ha concluido de manera favorable. Su vacante ha sido reactivada y ya se encuentra visible nuevamente en el Job Board.`,
-                url: "/notifications",
-                createdAt: timestamp,
-                read: false,
-              },
-            }),
-          );
-
-          void sendPushToUser(targetCompanyId, {
-            title: "Resolución Favorable: Vacante Reactivada ✅",
-            body: "La evaluación de su apelación ha concluido favorablemente. Su vacante ha sido reactivada.",
+          await notificationService.create({
+            userId: targetCompanyId,
+            type: "SUSPENSION_CANCELED",
+            title: "Resolución Favorable: Vacante Reactivada",
+            message: `La evaluación de su apelación ha concluido de manera favorable. Su vacante ha sido reactivada y ya se encuentra visible nuevamente en el Job Board.`,
             url: "/notifications",
-            data: { type: "SUSPENSION_CANCELED" },
-          }).catch((err: unknown) => {
-            log.error("Error sending push for incident favorable resolution", {
-              error: errorMessage(err),
-            });
+            extra: { jobId },
           });
 
           try {
@@ -1237,22 +1092,13 @@ export const resolveIncident: APIGatewayProxyHandler = async (event) => {
           }),
         );
 
-        const notifId = newId();
-        await docClient.send(
-          new PutCommand({
-            TableName: tableName,
-            Item: {
-              ...Keys.notification(targetCompanyId, timestamp, notifId),
-              id: notifId,
-              type: "SUSPENSION_CONFIRMED",
-              title: "Resolución Final: Cuenta Suspendida",
-              message: `Su cuenta de organización ha sido suspendida definitivamente debido a infracciones.`,
-              url: "/notifications",
-              createdAt: timestamp,
-              read: false,
-            },
-          }),
-        );
+        await notificationService.create({
+          userId: targetCompanyId,
+          type: "SUSPENSION_CONFIRMED",
+          title: "Resolución Final: Cuenta Suspendida",
+          message: `Su cuenta de organización ha sido suspendida definitivamente debido a infracciones.`,
+          url: "/notifications",
+        });
 
         await syncCompanyIncidents(
           targetCompanyId,
@@ -1308,22 +1154,13 @@ export const resolveIncident: APIGatewayProxyHandler = async (event) => {
           }),
         );
 
-        const notifId = newId();
-        await docClient.send(
-          new PutCommand({
-            TableName: tableName,
-            Item: {
-              ...Keys.notification(targetCompanyId, timestamp, notifId),
-              id: notifId,
-              type: "SUSPENSION_CANCELLED",
-              title: "Apelación Favorable: Suspensión Revocada",
-              message: `El reporte en contra de su organización ha sido desestimado y su cuenta se encuentra activa.`,
-              url: "/notifications",
-              createdAt: timestamp,
-              read: false,
-            },
-          }),
-        );
+        await notificationService.create({
+          userId: targetCompanyId,
+          type: "SUSPENSION_CANCELLED",
+          title: "Apelación Favorable: Suspensión Revocada",
+          message: `El reporte en contra de su organización ha sido desestimado y su cuenta se encuentra activa.`,
+          url: "/notifications",
+        });
 
         await syncCompanyIncidents(
           targetCompanyId,
@@ -1381,22 +1218,13 @@ export const resolveIncident: APIGatewayProxyHandler = async (event) => {
           }),
         );
 
-        const notifId = newId();
-        await docClient.send(
-          new PutCommand({
-            TableName: tableName,
-            Item: {
-              ...Keys.notification(targetCandidateId, timestamp, notifId),
-              id: notifId,
-              type: "SUSPENSION_CONFIRMED",
-              title: "Cuenta Suspendida",
-              message: `Tu cuenta de candidato ha sido suspendida debido a infracciones.`,
-              url: "/notifications",
-              createdAt: timestamp,
-              read: false,
-            },
-          }),
-        );
+        await notificationService.create({
+          userId: targetCandidateId,
+          type: "SUSPENSION_CONFIRMED",
+          title: "Cuenta Suspendida",
+          message: `Tu cuenta de candidato ha sido suspendida debido a infracciones.`,
+          url: "/notifications",
+        });
       }
     }
 
