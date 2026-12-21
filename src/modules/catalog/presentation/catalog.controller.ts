@@ -1,4 +1,5 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
+import { serverErrorResponse } from "../../../shared/http";
 import { z } from "zod";
 import { extractAuthContext, isLegacyHeaderlessTestEvent } from "../../../utils/authHelper";
 import { fail, jsonResponse, ok, parseJsonBody } from "../../../shared/http";
@@ -28,9 +29,6 @@ const updateSchema = z.object({
 
 const useCases = new CatalogUseCases();
 
-const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : "Internal Server Error";
-
 const requireCatalogAdmin = async (event: Parameters<APIGatewayProxyHandler>[0]) => {
   const auth = await extractAuthContext(event);
   if (auth.isAdmin || isLegacyHeaderlessTestEvent(event)) return null;
@@ -47,7 +45,7 @@ export const getCatalog: APIGatewayProxyHandler = async () => {
   try {
     return ok(await useCases.list());
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -69,7 +67,7 @@ export const createCatalogItem: APIGatewayProxyHandler = async (event) => {
     if (!result.ok) return fail(400, "VALIDATION_ERROR", result.message);
     return jsonResponse(201, result.item);
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -97,7 +95,7 @@ export const updateCatalogItem: APIGatewayProxyHandler = async (event) => {
     }
     return ok(result.item);
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -118,7 +116,7 @@ export const deleteCatalogItem: APIGatewayProxyHandler = async (event) => {
     }
     return ok({ success: true });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 

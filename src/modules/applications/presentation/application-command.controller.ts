@@ -1,4 +1,5 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
+import { serverErrorResponse } from "../../../shared/http";
 import { GetCommand, PutCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { getEnv } from "../../../config/env";
 import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
@@ -293,7 +294,7 @@ export const updateApplicationStatus: APIGatewayProxyHandler = async (event) => 
 
     return jsonResponse(200, { jobId, candidateId, status, updatedAt });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 

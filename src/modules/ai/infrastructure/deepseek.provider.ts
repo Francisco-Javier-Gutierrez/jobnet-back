@@ -11,6 +11,7 @@ import {
 import type { CandidateRankingInput, VacancyRankingInput } from "../domain/ranking";
 import { getAiApiKey, getAiApiUrl, getAiModel, getDeepSeekApiKey } from "./ai-config";
 import type { AiTaskType } from "./ai-config";
+import { safeErrorResult, safeNoKeyResult } from "./moderation-fallback";
 
 const log = logger.child({ module: "ai.deepseek" });
 
@@ -25,20 +26,6 @@ const DeepSeekChatResponseSchema = z.object({
     )
     .optional(),
 });
-
-const SAFE_NO_KEY: ModerationAiResult = {
-  safe: true,
-  confidence: 1.0,
-  flaggedCategories: [],
-  reason: null,
-};
-
-const SAFE_ERROR: ModerationAiResult = {
-  safe: true,
-  confidence: 0.5,
-  flaggedCategories: [],
-  reason: null,
-};
 
 export interface DeepSeekProviderConfig {
   apiKey?: string;
@@ -83,7 +70,7 @@ async function requestModeration(
   config: ResolvedDeepSeekConfig,
 ): Promise<ModerationAiResult> {
   if (!config.apiKey) {
-    return SAFE_NO_KEY;
+    return safeNoKeyResult();
   }
 
   try {
@@ -105,11 +92,8 @@ async function requestModeration(
     });
 
     if (!response.ok) {
-      log.error("DeepSeek API error", {
-        status: response.status,
-        body: await response.text(),
-      });
-      return SAFE_ERROR;
+      log.error("DeepSeek API error", { status: response.status });
+      return safeErrorResult();
     }
 
     const parsedEnvelope = DeepSeekChatResponseSchema.safeParse(await response.json());
@@ -117,19 +101,19 @@ async function requestModeration(
       ? parsedEnvelope.data.choices?.[0]?.message?.content
       : undefined;
     if (!rawContent) {
-      return SAFE_ERROR;
+      return safeErrorResult();
     }
 
     let parsed: unknown;
     try {
       parsed = JSON.parse(rawContent);
     } catch {
-      return SAFE_ERROR;
+      return safeErrorResult();
     }
     return normalizeModerationPayload(parsed, 0.95);
   } catch (error) {
     log.error("Error invoking DeepSeek moderation", { error: errorMessage(error) });
-    return SAFE_ERROR;
+    return safeErrorResult();
   }
 }
 
@@ -140,7 +124,7 @@ async function requestVisionModeration(
   config: ResolvedDeepSeekConfig,
 ): Promise<ModerationAiResult> {
   if (!config.apiKey) {
-    return SAFE_NO_KEY;
+    return safeNoKeyResult();
   }
 
   try {
@@ -168,11 +152,8 @@ async function requestVisionModeration(
     });
 
     if (!response.ok) {
-      log.error("DeepSeek Image API error", {
-        status: response.status,
-        body: await response.text(),
-      });
-      return SAFE_ERROR;
+      log.error("DeepSeek Image API error", { status: response.status });
+      return safeErrorResult();
     }
 
     const parsedEnvelope = DeepSeekChatResponseSchema.safeParse(await response.json());
@@ -180,19 +161,19 @@ async function requestVisionModeration(
       ? parsedEnvelope.data.choices?.[0]?.message?.content
       : undefined;
     if (!rawContent) {
-      return SAFE_ERROR;
+      return safeErrorResult();
     }
 
     let parsed: unknown;
     try {
       parsed = JSON.parse(rawContent);
     } catch {
-      return SAFE_ERROR;
+      return safeErrorResult();
     }
     return normalizeModerationPayload(parsed, 0.95);
   } catch (error) {
     log.error("Error invoking DeepSeek image moderation", { error: errorMessage(error) });
-    return SAFE_ERROR;
+    return safeErrorResult();
   }
 }
 

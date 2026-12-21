@@ -1,4 +1,5 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
+import { serverErrorResponse } from "../../../shared/http";
 import { DeleteCommand, GetCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { getEnv } from "../../../config/env";
@@ -106,45 +107,55 @@ export const getNotifications: APIGatewayProxyHandler = async (event) => {
       });
     }
 
-    const result = await docClient.send(
-      new QueryCommand({
-        TableName: tableName,
-        KeyConditionExpression: "PK = :pk AND begins_with(SK, :skPrefix)",
-        ExpressionAttributeValues: {
-          ":pk": Keys.user(userId).PK,
-          ":skPrefix": NOTIFICATION_SK_PREFIX,
-        },
-        ScanIndexForward: false,
-      }),
-    );
-
-    const notifications = ((result.Items ?? []) as DynamoRecord[]).map((item) => {
-      const sk = str(item.SK);
-      return {
-        id: str(item.id) || sk.split("#").pop() || "",
-        type: str(item.type) || "system",
-        title: str(item.title),
-        message: str(item.message),
-        url: str(item.url) || str(item.targetUrl) || null,
-        postId: item.postId ?? null,
-        jobId: item.jobId ?? null,
-        incidentId: item.incidentId ?? null,
-        ticketId: item.ticketId ?? null,
-        candidateId: item.candidateId ?? null,
-        vacancyTitle: item.vacancyTitle ?? null,
-        reason: item.reason ?? null,
-        gracePeriodEnd: item.gracePeriodEnd ?? null,
-        createdAt: str(item.createdAt),
-        read: item.read === true,
-        actionRequired: item.actionRequired === true,
-        actionType: item.actionType ?? null,
-        companyId: extractIdFromPk(str(item.PK), Prefix.USER),
-      };
-    });
+    const notifications: Array<Record<string, unknown>> = [];
+    let lastKey: Record<string, unknown> | undefined;
+    let pages = 0;
+    const MAX_NOTIFICATIONS = 200;
+    do {
+      if (pages >= 10 || notifications.length >= MAX_NOTIFICATIONS) break;
+      pages += 1;
+      const result = await docClient.send(
+        new QueryCommand({
+          TableName: tableName,
+          KeyConditionExpression: "PK = :pk AND begins_with(SK, :skPrefix)",
+          ExpressionAttributeValues: {
+            ":pk": Keys.user(userId).PK,
+            ":skPrefix": NOTIFICATION_SK_PREFIX,
+          },
+          ScanIndexForward: false,
+          ...(lastKey ? { ExclusiveStartKey: lastKey } : {}),
+        }),
+      );
+      for (const item of (result.Items ?? []) as DynamoRecord[]) {
+        if (notifications.length >= MAX_NOTIFICATIONS) break;
+        const sk = str(item.SK);
+        notifications.push({
+          id: str(item.id) || sk.split("#").pop() || "",
+          type: str(item.type) || "system",
+          title: str(item.title),
+          message: str(item.message),
+          url: str(item.url) || str(item.targetUrl) || null,
+          postId: item.postId ?? null,
+          jobId: item.jobId ?? null,
+          incidentId: item.incidentId ?? null,
+          ticketId: item.ticketId ?? null,
+          candidateId: item.candidateId ?? null,
+          vacancyTitle: item.vacancyTitle ?? null,
+          reason: item.reason ?? null,
+          gracePeriodEnd: item.gracePeriodEnd ?? null,
+          createdAt: str(item.createdAt),
+          read: item.read === true,
+          actionRequired: item.actionRequired === true,
+          actionType: item.actionType ?? null,
+          companyId: extractIdFromPk(str(item.PK), Prefix.USER),
+        });
+      }
+      lastKey = result.LastEvaluatedKey as Record<string, unknown> | undefined;
+    } while (lastKey);
 
     return jsonResponse(200, notifications);
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -191,7 +202,7 @@ export const markNotificationRead: APIGatewayProxyHandler = async (event) => {
       read: true,
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -231,7 +242,7 @@ export const markAllNotificationsRead: APIGatewayProxyHandler = async (event) =>
       updatedCount: unread.length,
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -274,7 +285,7 @@ export const deleteNotification: APIGatewayProxyHandler = async (event) => {
       notifId,
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -310,7 +321,7 @@ export const deleteAllNotifications: APIGatewayProxyHandler = async (event) => {
       deletedCount: items.length,
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -419,7 +430,7 @@ export const notifyCvInteraction: APIGatewayProxyHandler = async (event) => {
       message: "Notificación de interacción con el CV enviada exitosamente",
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -444,7 +455,7 @@ export const getPushSubscribers: APIGatewayProxyHandler = async (event) => {
       totalDevices,
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -523,6 +534,6 @@ export const sendCustomPushNotification: APIGatewayProxyHandler = async (event) 
       failed: totalFailed,
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };

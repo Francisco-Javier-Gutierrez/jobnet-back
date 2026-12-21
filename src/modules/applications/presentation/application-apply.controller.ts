@@ -1,10 +1,16 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
-import { PutCommand, QueryCommand, GetCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import {
+  QueryCommand,
+  GetCommand,
+  UpdateCommand,
+  TransactWriteCommand,
+} from "@aws-sdk/lib-dynamodb";
 import { getEnv } from "../../../config/env";
 import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
 import { isConditionalCheckFailedError } from "../../../shared/db/errors";
 import { Keys, Prefix } from "../../../shared/db/keys";
-import { jsonResponse, parseJsonBody } from "../../../shared/http";
+import { jsonResponse, parseJsonBody, serverErrorResponse } from "../../../shared/http";
+import { newId } from "../../../shared/ids";
 import { logger } from "../../../shared/logging";
 import { safeIdSchema } from "../../../shared/validation";
 import { extractAuthContext, isLegacyHeaderlessTestEvent } from "../../../utils/authHelper";
@@ -35,9 +41,6 @@ const tableName = env.dynamodbTable;
 const log = logger.child({ module: "applications.apply" });
 
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
-const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : "Internal Server Error";
-
 /**
  * POST /jobs/{id}/apply
  * Creates employer view (JOB#/APP#) and candidate view (USER#/APP#) plus initial chat message.
@@ -98,17 +101,19 @@ export const applyToJob: APIGatewayProxyHandler = async (event) => {
     const targetJobId = stripEntityPrefix(jobId, Prefix.VACANCY);
 
     // Verify vacancy maxPostulantes / status / screening questions
+    let jobStorageKey = Keys.vacancy(cleanJobId);
     let jobResult = await docClient.send(
       new GetCommand({
         TableName: tableName,
-        Key: Keys.vacancy(cleanJobId),
+        Key: jobStorageKey,
       }),
     );
     if (!jobResult.Item) {
+      jobStorageKey = Keys.legacyJobMetadata(cleanJobId);
       jobResult = await docClient.send(
         new GetCommand({
           TableName: tableName,
-          Key: Keys.legacyJobMetadata(cleanJobId),
+          Key: jobStorageKey,
         }),
       );
     }
@@ -117,6 +122,8 @@ export const applyToJob: APIGatewayProxyHandler = async (event) => {
       return jsonResponse(404, { error: "Vacante no encontrada" });
     }
     const jobItem = jobResult.Item as DynamoRecord;
+    let maxPostulantesLimit = 0;
+    let expectedApplicantsCount = 0;
     {
       const estado = (str(jobItem.estado) || str(jobItem.status) || "ACTIVA").toUpperCase();
       if (estado === "CERRADA" || estado === "ELIMINADA") {
@@ -153,18 +160,26 @@ export const applyToJob: APIGatewayProxyHandler = async (event) => {
 
       const maxPostulantes = jobItem.maxPostulantes;
       if (maxPostulantes && Number(maxPostulantes) > 0) {
-        const applicantsResult = await docClient.send(
-          new QueryCommand({
-            TableName: tableName,
-            KeyConditionExpression: "PK = :pk AND begins_with(SK, :skPrefix)",
-            ExpressionAttributeValues: {
-              ":pk": Keys.legacyJobMetadata(jobId).PK,
-              ":skPrefix": "APP#",
-            },
-          }),
-        );
-        const currentCount = (applicantsResult.Items || []).length;
-        if (currentCount >= Number(maxPostulantes)) {
+        maxPostulantesLimit = Number(maxPostulantes);
+        let currentCount = 0;
+        let lastKey: Record<string, unknown> | undefined;
+        do {
+          const applicantsResult = await docClient.send(
+            new QueryCommand({
+              TableName: tableName,
+              KeyConditionExpression: "PK = :pk AND begins_with(SK, :skPrefix)",
+              ExpressionAttributeValues: {
+                ":pk": Keys.legacyJobMetadata(jobId).PK,
+                ":skPrefix": "APP#",
+              },
+              ...(lastKey ? { ExclusiveStartKey: lastKey } : {}),
+            }),
+          );
+          currentCount += (applicantsResult.Items || []).length;
+          lastKey = applicantsResult.LastEvaluatedKey as Record<string, unknown> | undefined;
+        } while (lastKey);
+        expectedApplicantsCount = currentCount;
+        if (currentCount >= maxPostulantesLimit) {
           return jsonResponse(400, {
             error: "Se ha alcanzado el límite máximo de postulantes para esta vacante.",
           });
@@ -196,33 +211,56 @@ export const applyToJob: APIGatewayProxyHandler = async (event) => {
     if (body.cvFileName) applicationData.cvFileName = body.cvFileName;
     if (body.respuestasFiltro) applicationData.respuestasFiltro = body.respuestasFiltro;
 
-    // Employer view (duplicate protection) + candidate view
-    await docClient.send(
-      new PutCommand({
-        TableName: tableName,
-        Item: { ...Keys.legacyApplicationByJob(jobId, candidateId), ...applicationData },
-        ConditionExpression: "attribute_not_exists(PK)",
-      }),
-    );
-    await docClient.send(
-      new PutCommand({
-        TableName: tableName,
-        Item: { ...Keys.applicationByCandidate(candidateId, jobId), ...applicationData },
-      }),
-    );
-
-    // Initial chat message
-    const chatTimestamp = new Date().toISOString();
-    await docClient.send(
-      new PutCommand({
-        TableName: tableName,
-        Item: {
-          PK: Keys.chatRoomPk(jobId, candidateId),
-          SK: `MSG#${chatTimestamp}`,
-          senderId: candidateId,
-          text: coverLetter || "Me he postulado a esta vacante.",
-          createdAt: chatTimestamp,
+    // Atomically create employer view (duplicate protection), candidate view, initial
+    // chat message and, when configured, reserve a slot against maxPostulantes.
+    const chatMessageId = newId();
+    const chatTimestamp = appliedAt;
+    const transactItems: Array<Record<string, unknown>> = [
+      {
+        Put: {
+          TableName: tableName,
+          Item: { ...Keys.legacyApplicationByJob(jobId, candidateId), ...applicationData },
+          ConditionExpression: "attribute_not_exists(PK)",
         },
+      },
+      {
+        Put: {
+          TableName: tableName,
+          Item: { ...Keys.applicationByCandidate(candidateId, jobId), ...applicationData },
+        },
+      },
+      {
+        Put: {
+          TableName: tableName,
+          Item: {
+            PK: Keys.chatRoomPk(jobId, candidateId),
+            SK: `MSG#${chatTimestamp}#${chatMessageId}`,
+            messageId: chatMessageId,
+            senderId: candidateId,
+            text: coverLetter || "Me he postulado a esta vacante.",
+            createdAt: chatTimestamp,
+          },
+        },
+      },
+    ];
+    if (maxPostulantesLimit > 0) {
+      transactItems.push({
+        Update: {
+          TableName: tableName,
+          Key: jobStorageKey,
+          UpdateExpression: "SET applicantsCount = :next",
+          ConditionExpression:
+            "attribute_not_exists(applicantsCount) OR applicantsCount = :expected",
+          ExpressionAttributeValues: {
+            ":next": expectedApplicantsCount + 1,
+            ":expected": expectedApplicantsCount,
+          },
+        },
+      });
+    }
+    await docClient.send(
+      new TransactWriteCommand({
+        TransactItems: transactItems,
       }),
     );
 
@@ -411,6 +449,19 @@ export const applyToJob: APIGatewayProxyHandler = async (event) => {
     if (isConditionalCheckFailedError(error)) {
       return jsonResponse(409, { error: "Ya postulaste a esta vacante" });
     }
-    return jsonResponse(500, { error: errorMessage(error) });
+    if (
+      error instanceof Error &&
+      (error.name === "TransactionCanceledException" || error.name === "TransactionConflictException")
+    ) {
+      const reasons = (error as Error & { CancellationReasons?: Array<{ Code?: string }> })
+        .CancellationReasons;
+      const duplicate = reasons?.[0]?.Code === "ConditionalCheckFailed";
+      return jsonResponse(409, {
+        error: duplicate
+          ? "Ya postulaste a esta vacante"
+          : "No se pudo completar la postulación (límite de postulantes o conflicto concurrente). Inténtalo de nuevo.",
+      });
+    }
+    return serverErrorResponse(error);
   }
 };

@@ -1,4 +1,4 @@
-import { GetCommand, PutCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, QueryCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { getEnv } from "../../../config/env";
 import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
 import { Keys, Prefix } from "../../../shared/db/keys";
@@ -99,15 +99,33 @@ export interface PublishTermsParams {
   updatedBy: string;
 }
 
-export const publishAndBroadcastTerms = async ({
-  version,
-  title,
-  summary,
-  effectiveDate,
-  notifyUsers,
-  changelog = [],
-  updatedBy,
-}: PublishTermsParams) => {
+export class TermsVersionConflictError extends Error {
+  readonly code = "TERMS_VERSION_CONFLICT";
+  constructor(message: string) {
+    super(message);
+    this.name = "TermsVersionConflictError";
+  }
+}
+
+const isTransactionConditionalFailure = (error: unknown): boolean => {
+  if (typeof error !== "object" || error === null) return false;
+  const name = (error as { name?: unknown }).name;
+  return name === "TransactionCanceledException" || name === "ConditionalCheckFailedException";
+};
+
+const persistTermsAndBroadcast = async (
+  params: PublishTermsParams,
+  expectedCurrentVersion?: string,
+) => {
+  const {
+    version,
+    title,
+    summary,
+    effectiveDate,
+    notifyUsers,
+    changelog = [],
+    updatedBy,
+  } = params;
   const now = nowIso();
   const item = {
     ...Keys.termsCurrent(),
@@ -119,14 +137,42 @@ export const publishAndBroadcastTerms = async ({
     updatedAt: now,
     updatedBy,
   };
+  const versionItem = { ...item, ...Keys.termsVersion(now) };
 
-  await docClient.send(new PutCommand({ TableName: tableName, Item: item }));
-  await docClient.send(
-    new PutCommand({
-      TableName: tableName,
-      Item: { ...item, ...Keys.termsVersion(now) },
-    }),
-  );
+  try {
+    await docClient.send(
+      new TransactWriteCommand({
+        TransactItems: [
+          {
+            Put: {
+              TableName: tableName,
+              Item: item,
+              ...(expectedCurrentVersion
+                ? {
+                    ConditionExpression: "version = :expectedVersion",
+                    ExpressionAttributeValues: { ":expectedVersion": expectedCurrentVersion },
+                  }
+                : { ConditionExpression: "attribute_not_exists(PK)" }),
+            },
+          },
+          {
+            Put: {
+              TableName: tableName,
+              Item: versionItem,
+              ConditionExpression: "attribute_not_exists(PK)",
+            },
+          },
+        ],
+      }),
+    );
+  } catch (error: unknown) {
+    if (isTransactionConditionalFailure(error)) {
+      throw new TermsVersionConflictError(
+        "La versión de términos cambió durante la publicación. Vuelve a intentarlo con la versión vigente.",
+      );
+    }
+    throw error;
+  }
 
   await saveAuditLog({
     targetId: `TERMS_${version}`,
@@ -166,6 +212,22 @@ export const publishAndBroadcastTerms = async ({
   }
 
   return { version, effectiveDate, notifiedCount };
+};
+
+export const publishAndBroadcastTerms = async (params: PublishTermsParams) => {
+  const currentRes = await docClient.send(
+    new GetCommand({ TableName: tableName, Key: Keys.termsCurrent() }),
+  );
+  const currentItem = (currentRes?.Item ?? null) as Record<string, unknown> | null;
+  const currentVersion = currentItem?.version ? String(currentItem.version) : "0.0.0";
+
+  if (currentItem && compareSemver(params.version, currentVersion) <= 0) {
+    throw new TermsVersionConflictError(
+      `La versión ${params.version} debe ser mayor a la versión publicada actual (${currentVersion}).`,
+    );
+  }
+
+  return persistTermsAndBroadcast(params, currentItem ? currentVersion : undefined);
 };
 
 export const syncPublishedTerms = async (): Promise<{
@@ -212,15 +274,18 @@ export const syncPublishedTerms = async (): Promise<{
     };
   }
 
-  const result = await publishAndBroadcastTerms({
-    version: DEFAULT_TERMS.version,
-    title: DEFAULT_TERMS.title,
-    summary: DEFAULT_TERMS.summary,
-    effectiveDate: DEFAULT_TERMS.effectiveDate,
-    notifyUsers: true,
-    changelog: DEFAULT_TERMS.changelog,
-    updatedBy: "SYSTEM_AUTO_DEPLOY",
-  });
+  const result = await persistTermsAndBroadcast(
+    {
+      version: DEFAULT_TERMS.version,
+      title: DEFAULT_TERMS.title,
+      summary: DEFAULT_TERMS.summary,
+      effectiveDate: DEFAULT_TERMS.effectiveDate,
+      notifyUsers: true,
+      changelog: DEFAULT_TERMS.changelog,
+      updatedBy: "SYSTEM_AUTO_DEPLOY",
+    },
+    currentItem ? currentVersion : undefined,
+  );
 
   return {
     synced: true,

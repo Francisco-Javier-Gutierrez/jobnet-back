@@ -18,7 +18,8 @@ export function normalizeModerationPayload(
   }
 
   const normalized = {
-    safe: Boolean(raw.safe),
+    // Strict boolean check: a string like "false" must never be coerced to safe=true.
+    safe: raw.safe === true,
     confidence: typeof raw.confidence === "number" ? raw.confidence : defaultConfidence,
     flaggedCategories: Array.isArray(raw.flaggedCategories)
       ? raw.flaggedCategories.filter((category): category is string => typeof category === "string")

@@ -6,6 +6,7 @@ import {
   CognitoIdentityProviderClient,
   InitiateAuthCommand,
   ListUsersCommand,
+  RespondToAuthChallengeCommand,
 } from "@aws-sdk/client-cognito-identity-provider";
 import { DeleteObjectsCommand, ListObjectsV2Command } from "@aws-sdk/client-s3";
 import { getFreshEnv } from "../../../config/env";
@@ -304,7 +305,14 @@ const verifyNativeAccountPassword = async (
   cognitoUsers: CognitoUserSummary[],
   emailCandidates: string[],
   password: string,
-): Promise<{ valid: boolean; statusCode?: number; error?: string }> => {
+  mfaCode?: string,
+): Promise<{
+  valid: boolean;
+  statusCode?: number;
+  error?: string;
+  code?: string;
+  challengeName?: string;
+}> => {
   const env = getFreshEnv();
   const userPoolId = env.cognitoUserPoolId;
   const clientId = env.cognitoClientId;
@@ -342,12 +350,54 @@ const verifyNativeAccountPassword = async (
       return { valid: true };
     }
     if (res.ChallengeName) {
-      return {
-        valid: false,
-        statusCode: 401,
-        error:
-          "Tu cuenta requiere completar la verificación MFA antes de eliminar tu cuenta.",
-      };
+      const challengeName = res.ChallengeName;
+      if (!mfaCode?.trim()) {
+        return {
+          valid: false,
+          statusCode: 401,
+          code: "MFA_REQUIRED",
+          challengeName,
+          error:
+            "Tu cuenta requiere un código MFA para eliminar tu cuenta. Ingresa el código de tu aplicación de autenticación o SMS.",
+        };
+      }
+      const codeParameter =
+        challengeName === "SMS_MFA" ? "SMS_MFA_CODE" : "SOFTWARE_TOKEN_MFA_CODE";
+      try {
+        const challengeRes = await getCognitoClient().send(
+          new RespondToAuthChallengeCommand({
+            ClientId: clientId,
+            ChallengeName: challengeName,
+            Session: res.Session,
+            ChallengeResponses: {
+              USERNAME: loginIdentifier,
+              [codeParameter]: mfaCode.trim(),
+            },
+          }),
+        );
+        if (challengeRes.AuthenticationResult) {
+          return { valid: true };
+        }
+        return {
+          valid: false,
+          statusCode: 401,
+          error: "Código MFA inválido o expirado. Inténtalo de nuevo.",
+        };
+      } catch (challengeErr: unknown) {
+        const challengeErrorName = errorName(challengeErr);
+        if (
+          challengeErrorName === "CodeMismatchException" ||
+          challengeErrorName === "ExpiredCodeException" ||
+          challengeErrorName === "NotAuthorizedException"
+        ) {
+          return {
+            valid: false,
+            statusCode: 401,
+            error: "Código MFA inválido o expirado. Inténtalo de nuevo.",
+          };
+        }
+        throw challengeErr;
+      }
     }
     return { valid: false, statusCode: 401, error: "No se pudo validar tu contraseña actual." };
   } catch (err: unknown) {
@@ -546,9 +596,10 @@ export const deleteAccount: APIGatewayProxyHandler = async (event) => {
     if (!authorized.ok) return authorized.response;
 
     const { id, auth, profile, isOwner, ownerIds, ownerEmails } = authorized;
-    const parseResult = parseJsonBody<{ password?: unknown }>(event.body);
+    const parseResult = parseJsonBody<{ password?: unknown; mfaCode?: unknown }>(event.body);
     if (!parseResult.success) return parseResult.response;
     const suppliedPassword = parseResult.data?.password ? String(parseResult.data.password) : "";
+    const suppliedMfaCode = parseResult.data?.mfaCode ? String(parseResult.data.mfaCode) : "";
 
     const { users: cognitoUsers, usernames } = await findCognitoAccounts(ownerIds, ownerEmails);
     const { requiresPassword } = resolveAccountSecurityStatus(profile, auth, id, cognitoUsers);
@@ -570,9 +621,14 @@ export const deleteAccount: APIGatewayProxyHandler = async (event) => {
         cognitoUsers,
         ownerEmails,
         suppliedPassword,
+        suppliedMfaCode,
       );
       if (!pwdCheck.valid) {
-        return jsonResponse(pwdCheck.statusCode || 401, { error: pwdCheck.error });
+        return jsonResponse(pwdCheck.statusCode || 401, {
+          error: pwdCheck.error,
+          ...(pwdCheck.code ? { code: pwdCheck.code } : {}),
+          ...(pwdCheck.challengeName ? { challengeName: pwdCheck.challengeName } : {}),
+        });
       }
     }
 

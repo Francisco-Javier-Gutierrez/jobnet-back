@@ -1,25 +1,33 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
+import { serverErrorResponse } from "../../../shared/http";
 import { z } from "zod";
 import { jsonResponse, validateAndParse } from "../../../shared/http";
 import { safeText } from "../../../shared/validation";
 import { extractAuthContext, isLegacyHeaderlessTestEvent } from "../../../utils/authHelper";
 import {
   DEFAULT_TERMS,
+  TermsVersionConflictError,
   getStoredTerms,
   listTermsHistory,
   publishAndBroadcastTerms,
 } from "../application/terms.service";
 
-const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
-
 const updateTermsSchema = z.object({
-  version: z.string().trim().min(1, "Versión es requerida").max(30),
+  version: z
+    .string()
+    .trim()
+    .regex(/^\d+\.\d+\.\d+$/, "Versión semántica inválida (usa X.Y.Z)")
+    .max(30),
   title: z.string().trim().max(200).optional().default("Términos y Condiciones de Uso"),
   summary: safeText(5, 1000),
   effectiveDate: z.string().trim().min(4, "Fecha de entrada en vigor requerida").max(30),
   notifyUsers: z.boolean().optional().default(true),
-  changelog: z.union([z.string(), z.array(z.string())]).optional(),
+  changelog: z
+    .union([
+      z.string().trim().max(1000),
+      z.array(z.string().trim().max(1000)).max(50),
+    ])
+    .optional(),
 });
 
 const isAdminRequest = async (
@@ -35,7 +43,7 @@ export const getTermsVersion: APIGatewayProxyHandler = async () => {
     const stored = await getStoredTerms();
     return jsonResponse(200, stored ?? DEFAULT_TERMS);
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -51,7 +59,7 @@ export const getTermsHistory: APIGatewayProxyHandler = async (event) => {
     const history = await listTermsHistory();
     return jsonResponse(200, { history, total: history.length });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -68,6 +76,11 @@ export const updateTermsAndBroadcast: APIGatewayProxyHandler = async (event) => 
     const validation = validateAndParse(event.body, updateTermsSchema);
     if (!validation.success) return validation.response;
     const body = validation.data;
+    const changelog = Array.isArray(body.changelog)
+      ? body.changelog
+      : body.changelog
+        ? [body.changelog]
+        : [];
 
     const result = await publishAndBroadcastTerms({
       version: body.version,
@@ -75,7 +88,7 @@ export const updateTermsAndBroadcast: APIGatewayProxyHandler = async (event) => 
       summary: body.summary,
       effectiveDate: body.effectiveDate,
       notifyUsers: body.notifyUsers,
-      changelog: body.changelog || [],
+      changelog,
       updatedBy: userId || "ADMIN",
     });
 
@@ -87,6 +100,9 @@ export const updateTermsAndBroadcast: APIGatewayProxyHandler = async (event) => 
       message: "Términos y condiciones actualizados exitosamente.",
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    if (error instanceof TermsVersionConflictError) {
+      return jsonResponse(409, { error: error.message, code: error.code });
+    }
+    return serverErrorResponse(error);
   }
 };

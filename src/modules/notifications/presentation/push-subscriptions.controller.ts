@@ -1,4 +1,5 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
+import { serverErrorResponse } from "../../../shared/http";
 import { getFreshEnv } from "../../../config/env";
 import { jsonResponse, parseJsonBody } from "../../../shared/http";
 import { safeIdSchema } from "../../../shared/validation";
@@ -20,9 +21,6 @@ interface PushSubscriptionBody {
 }
 
 const pushSubscriptions = new PushSubscriptionRepository();
-
-const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : "Internal Server Error";
 
 export const savePushSubscription: APIGatewayProxyHandler = async (event) => {
   try {
@@ -76,7 +74,7 @@ export const savePushSubscription: APIGatewayProxyHandler = async (event) => {
       message: "Push subscription saved successfully",
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -111,7 +109,7 @@ export const deletePushSubscription: APIGatewayProxyHandler = async (event) => {
       message: "Push subscription removed successfully",
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 

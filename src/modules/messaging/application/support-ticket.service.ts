@@ -233,7 +233,10 @@ export class SupportTicketService {
   private async queryAllTickets(): Promise<DynamoRecord[]> {
     const tickets: DynamoRecord[] = [];
     let lastKey: Record<string, unknown> | undefined;
+    let pages = 0;
     do {
+      if (pages >= 50) break;
+      pages += 1;
       const res = await this.client.send(
         new QueryCommand({
           TableName: this.tableName,

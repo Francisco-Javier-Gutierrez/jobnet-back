@@ -236,6 +236,24 @@ describe("wsAuthorizer handler", () => {
     expect(missingPoolRes.policyDocument.Statement[0].Effect).toBe("Deny");
   });
 
+  it("should fail closed when COGNITO_CLIENT_ID is missing in production", async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    delete process.env.COGNITO_CLIENT_ID;
+    process.env.COGNITO_USER_POOL_ID = "us-east-1_prodpool_missing_client";
+    process.env.IS_OFFLINE = "false";
+    try {
+      const res = await handler({
+        queryStringParameters: { token: "some-token" },
+        headers: {},
+        methodArn: "arn:aws:execute-api:us-east-1:123456789012:api/stage/$connect",
+      });
+      expect(res.policyDocument.Statement[0].Effect).toBe("Deny");
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+    }
+  });
+
   it("should deny policy on verification failure", async () => {
     mockVerify.mockRejectedValueOnce(new Error("Invalid token signature"));
 

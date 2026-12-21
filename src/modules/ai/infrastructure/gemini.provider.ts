@@ -11,6 +11,7 @@ import {
 import type { CandidateRankingInput, VacancyRankingInput } from "../domain/ranking";
 import { getAiApiKey, getAiApiUrl, getAiModel } from "./ai-config";
 import type { AiTaskType } from "./ai-config";
+import { safeErrorResult, safeNoKeyResult } from "./moderation-fallback";
 
 const log = logger.child({ module: "ai.gemini" });
 
@@ -39,20 +40,6 @@ const GeminiApiResponseSchema = z.object({
     })
     .optional(),
 });
-
-const SAFE_NO_KEY: ModerationAiResult = {
-  safe: true,
-  confidence: 1.0,
-  flaggedCategories: [],
-  reason: null,
-};
-
-const SAFE_ERROR: ModerationAiResult = {
-  safe: true,
-  confidence: 0.5,
-  flaggedCategories: [],
-  reason: null,
-};
 
 export interface GeminiProviderConfig {
   apiKey?: string;
@@ -112,14 +99,17 @@ async function requestModeration(
   variant: GeminiSafetyVariant,
 ): Promise<ModerationAiResult> {
   if (!config.apiKey) {
-    return SAFE_NO_KEY;
+    return safeNoKeyResult();
   }
 
   try {
-    const url = `${config.apiUrl}/${config.model}:generateContent?key=${config.apiKey}`;
+    const url = `${config.apiUrl}/${config.model}:generateContent`;
     const response = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": config.apiKey,
+      },
       body: JSON.stringify({
         contents: [{ parts }],
         generationConfig: {
@@ -130,16 +120,13 @@ async function requestModeration(
     });
 
     if (!response.ok) {
-      log.error("Gemini API error", {
-        status: response.status,
-        body: await response.text(),
-      });
-      return SAFE_ERROR;
+      log.error("Gemini API error", { status: response.status });
+      return safeErrorResult();
     }
 
     const parsedEnvelope = GeminiApiResponseSchema.safeParse(await response.json());
     if (!parsedEnvelope.success) {
-      return SAFE_ERROR;
+      return safeErrorResult();
     }
 
     const data = parsedEnvelope.data;
@@ -150,19 +137,19 @@ async function requestModeration(
 
     const rawContent = candidate?.content?.parts?.[0]?.text;
     if (!rawContent) {
-      return SAFE_ERROR;
+      return safeErrorResult();
     }
 
     let parsed: unknown;
     try {
       parsed = JSON.parse(rawContent);
     } catch {
-      return SAFE_ERROR;
+      return safeErrorResult();
     }
     return normalizeModerationPayload(parsed, 0.9);
   } catch (error) {
     log.error("Error invoking Gemini moderation", { error: errorMessage(error) });
-    return SAFE_ERROR;
+    return safeErrorResult();
   }
 }
 
@@ -298,10 +285,13 @@ Responde ÚNICAMENTE con este JSON:
     }
 
     const { systemPrompt, userPrompt } = buildRankingPrompts(vacancy, candidates);
-    const url = `${config.apiUrl}/${config.model}:generateContent?key=${config.apiKey}`;
+    const url = `${config.apiUrl}/${config.model}:generateContent`;
     const response = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": config.apiKey,
+      },
       body: JSON.stringify({
         contents: [
           {
@@ -316,10 +306,7 @@ Responde ÚNICAMENTE con este JSON:
     });
 
     if (!response.ok) {
-      log.error("Gemini ATS Ranking error", {
-        status: response.status,
-        body: await response.text(),
-      });
+      log.error("Gemini ATS Ranking error", { status: response.status });
       throw new Error(`Gemini API error status: ${response.status}`);
     }
 

@@ -1,4 +1,5 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
+import { serverErrorResponse } from "../../../shared/http";
 import {
   DeleteCommand,
   GetCommand,
@@ -116,7 +117,7 @@ export const getSuggestedSkills: APIGatewayProxyHandler = async (event) => {
 
     return jsonResponse(200, suggestions);
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -178,7 +179,7 @@ export const createSkillSuggestion: APIGatewayProxyHandler = async (event) => {
       ...suggestionItem,
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -326,6 +327,6 @@ export const resolveSkillSuggestion: APIGatewayProxyHandler = async (event) => {
       category: itemCategory,
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };

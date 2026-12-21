@@ -1,4 +1,5 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
+import { serverErrorResponse } from "../../../shared/http";
 import { GetCommand, PutCommand, ScanCommand } from "@aws-sdk/lib-dynamodb";
 import { getEnv } from "../../../config/env";
 import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
@@ -62,9 +63,6 @@ const env = getEnv();
 const docClient = getDocumentClient();
 const tableName = env.dynamodbTable;
 
-const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : "Internal Server Error";
-
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
 const optionalStr = (value: unknown): string | undefined => {
   const text = str(value);
@@ -77,17 +75,25 @@ export const getPosts: APIGatewayProxyHandler = async (event) => {
     const authorNameParam = event.queryStringParameters?.author;
     const bookmarkedByParam = event.queryStringParameters?.bookmarkedBy;
 
-    const result = await docClient.send(
-      new ScanCommand({
-        TableName: tableName,
-        FilterExpression: "begins_with(PK, :pkPrefix)",
-        ExpressionAttributeValues: {
-          ":pkPrefix": `${Prefix.POST}#`,
-        },
-      }),
-    );
-
-    const items = (result.Items ?? []) as DynamoRecord[];
+    const items: DynamoRecord[] = [];
+    let scanKey: Record<string, unknown> | undefined;
+    let scanPages = 0;
+    do {
+      if (scanPages >= 10) break;
+      scanPages += 1;
+      const result = await docClient.send(
+        new ScanCommand({
+          TableName: tableName,
+          FilterExpression: "begins_with(PK, :pkPrefix)",
+          ExpressionAttributeValues: {
+            ":pkPrefix": `${Prefix.POST}#`,
+          },
+          ...(scanKey ? { ExclusiveStartKey: scanKey } : {}),
+        }),
+      );
+      if (result.Items?.length) items.push(...(result.Items as DynamoRecord[]));
+      scanKey = result.LastEvaluatedKey as Record<string, unknown> | undefined;
+    } while (scanKey);
     const postsMap = new Map<string, PostDto>();
     const postIdFromPk = (pk: unknown): string => extractIdFromPk(str(pk), Prefix.POST) || str(pk);
 
@@ -200,7 +206,7 @@ export const getPosts: APIGatewayProxyHandler = async (event) => {
 
     return jsonResponse(200, posts);
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -327,7 +333,7 @@ export const createPost: APIGatewayProxyHandler = async (event) => {
       ...postItem,
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -347,6 +353,6 @@ export const sharePost: APIGatewayProxyHandler = async (event) => {
     }
     return jsonResponse(200, { success: true, id, sharesCount: result.sharesCount });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };

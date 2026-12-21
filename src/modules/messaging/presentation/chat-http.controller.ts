@@ -1,4 +1,5 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
+import { serverErrorResponse } from "../../../shared/http";
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { getFreshEnv } from "../../../config/env";
 import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
@@ -72,7 +73,7 @@ export const getChatMessages: APIGatewayProxyHandler = async (event) => {
     const messages = await chatService.listApplicationMessages(jobId, candidateId);
     return jsonResponse(200, messages);
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
