@@ -47,3 +47,13 @@ output "lambda_terms_sync_name" {
   description = "Name of the dedicated Terms sync Lambda"
   value       = aws_lambda_function.terms_sync.function_name
 }
+
+output "alerts_topic_arn" {
+  description = "SNS topic ARN for production alerts"
+  value       = aws_sns_topic.alerts.arn
+}
+
+output "terms_broadcast_dlq_url" {
+  description = "SQS dead-letter queue URL for terms broadcast stream failures"
+  value       = aws_sqs_queue.terms_broadcast_dlq.url
+}
