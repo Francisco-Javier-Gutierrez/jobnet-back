@@ -203,7 +203,7 @@ describe("moderator governance handlers", () => {
       mockDynamoSend.mockRejectedValueOnce(new Error("DB audit error"));
       const response = await getAuditLogs({} as any, {} as any, () => {});
       expect(response.statusCode).toBe(500);
-      expect(JSON.parse(response.body).error).toBe("DB audit error");
+      expect(JSON.parse(response.body).error).toBe("Error interno del servidor");
     });
   });
 
@@ -234,7 +234,7 @@ describe("moderator governance handlers", () => {
       mockDynamoSend.mockRejectedValueOnce(new Error("DB domain error"));
       const response = await getBlockedDomains({} as any, {} as any, () => {});
       expect(response.statusCode).toBe(500);
-      expect(JSON.parse(response.body).error).toBe("DB domain error");
+      expect(JSON.parse(response.body).error).toBe("Error interno del servidor");
     });
   });
 

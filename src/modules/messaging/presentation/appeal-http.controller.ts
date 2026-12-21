@@ -1,4 +1,5 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
+import { serverErrorResponse } from "../../../shared/http";
 import { getFreshEnv } from "../../../config/env";
 import { jsonResponse, parseJsonBody } from "../../../shared/http";
 import { logger } from "../../../shared/logging";
@@ -49,7 +50,7 @@ export const getAppealMessages: APIGatewayProxyHandler = async (event) => {
     const messages = await chatService.listAppealMessages(appealId);
     return jsonResponse(200, messages);
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 

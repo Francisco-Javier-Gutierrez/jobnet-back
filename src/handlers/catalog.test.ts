@@ -73,7 +73,7 @@ describe("catalog handler", () => {
       mockDynamoSend.mockRejectedValueOnce(new Error("Dynamo error"));
       const response = await getCatalog({} as any, {} as any, () => {});
       expect(response.statusCode).toBe(500);
-      expect(JSON.parse(response.body).error).toBe("Dynamo error");
+      expect(JSON.parse(response.body).error).toBe("Error interno del servidor");
     });
   });
 

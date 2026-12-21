@@ -261,7 +261,7 @@ describe("jobs uploads & emails handlers", () => {
 
       const res = await getUploadPresignedUrl(event, {} as any, () => {});
       expect(res.statusCode).toBe(500);
-      expect(JSON.parse(res.body).error).toBe("S3 signing error");
+      expect(JSON.parse(res.body).error).toBe("Error interno del servidor");
     });
   });
 
@@ -331,7 +331,7 @@ describe("jobs uploads & emails handlers", () => {
 
       const res = await sendNotificationEmail(event, {} as any, () => {});
       expect(res.statusCode).toBe(500);
-      expect(JSON.parse(res.body).error).toBe("SES service error");
+      expect(JSON.parse(res.body).error).toBe("Error interno del servidor");
     });
   });
 
@@ -463,7 +463,7 @@ describe("jobs uploads & emails handlers", () => {
       } as any;
       const res = await getViewPresignedUrl(event, {} as any, () => {});
       expect(res.statusCode).toBe(500);
-      expect(JSON.parse(res.body).error).toBe("S3 GetObject failed");
+      expect(JSON.parse(res.body).error).toBe("Error interno del servidor");
     });
   });
 });

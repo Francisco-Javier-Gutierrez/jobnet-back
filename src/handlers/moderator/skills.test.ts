@@ -120,7 +120,7 @@ describe("moderator skills handlers", () => {
       mockDynamoSend.mockRejectedValueOnce(new Error("DB error"));
       const response = await getSuggestedSkills({} as any, {} as any, () => {});
       expect(response.statusCode).toBe(500);
-      expect(JSON.parse(response.body).error).toBe("DB error");
+      expect(JSON.parse(response.body).error).toBe("Error interno del servidor");
     });
   });
 
@@ -156,7 +156,7 @@ describe("moderator skills handlers", () => {
 
       const response = await createSkillSuggestion(event, {} as any, () => {});
       expect(response.statusCode).toBe(500);
-      expect(JSON.parse(response.body).error).toBe("DB error");
+      expect(JSON.parse(response.body).error).toBe("Error interno del servidor");
     });
   });
 
@@ -340,7 +340,7 @@ describe("moderator skills handlers", () => {
 
       const response = await resolveSkillSuggestion(event, {} as any, () => {});
       expect(response.statusCode).toBe(500);
-      expect(JSON.parse(response.body).error).toBe("DB error");
+      expect(JSON.parse(response.body).error).toBe("Error interno del servidor");
     });
   });
 });

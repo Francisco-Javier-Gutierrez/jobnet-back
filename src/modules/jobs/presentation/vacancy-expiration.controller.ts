@@ -1,10 +1,8 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
+import { serverErrorResponse } from "../../../shared/http";
 import { jsonResponse } from "../../../shared/http";
 import { extractAuthContext, isLegacyHeaderlessTestEvent } from "../../../utils/authHelper";
 import { runVacancyExpirationCheck } from "../application/vacancy-expiration.service";
-
-const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : "Internal Server Error";
 
 export const checkVacancyExpirations: APIGatewayProxyHandler = async (event) => {
   try {
@@ -26,6 +24,6 @@ export const checkVacancyExpirations: APIGatewayProxyHandler = async (event) => 
     const result = await runVacancyExpirationCheck();
     return jsonResponse(200, result);
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };

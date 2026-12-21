@@ -1,4 +1,5 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
+import { serverErrorResponse } from "../../../shared/http";
 import { GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -22,8 +23,6 @@ import {
 const env = getEnv();
 const docClient = getDocumentClient();
 
-const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : "Internal Server Error";
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
 
 /**
@@ -96,7 +95,7 @@ export const getUploadPresignedUrl: APIGatewayProxyHandler = async (event) => {
     const publicUrl = `https://${env.s3UploadBucket}.s3.${env.awsRegion}.amazonaws.com/${key}`;
     return ok({ url, key, publicUrl });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -145,7 +144,7 @@ export const sendNotificationEmail: APIGatewayProxyHandler = async (event) => {
     });
     return ok({ success: true });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -189,6 +188,6 @@ export const getViewPresignedUrl: APIGatewayProxyHandler = async (event) => {
     const url = await getSignedUrl(getS3Client(), command, { expiresIn: 3600 });
     return ok({ url, key, expiresIn: 3600 });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };

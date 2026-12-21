@@ -1,4 +1,5 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
+import { serverErrorResponse } from "../../../shared/http";
 import { jsonResponse, parseJsonBody } from "../../../shared/http";
 import { logger } from "../../../shared/logging";
 import { extractAuthContext, isPrivilegedAuth } from "../../../utils/authHelper";
@@ -118,7 +119,7 @@ export const createSupportTicket: APIGatewayProxyHandler = async (event) => {
     });
   } catch (error: unknown) {
     log.error("Error creating support ticket", { error: errorMessage(error) });
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -133,7 +134,7 @@ export const getMySupportTickets: APIGatewayProxyHandler = async (event) => {
     const tickets = await supportTicketService.listMine(auth.userId, userEmail);
     return jsonResponse(200, tickets);
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -151,7 +152,7 @@ export const getAllSupportTickets: APIGatewayProxyHandler = async (event) => {
     const tickets = await supportTicketService.listAll();
     return jsonResponse(200, tickets);
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -181,7 +182,7 @@ export const getSupportTicketMessages: APIGatewayProxyHandler = async (event) =>
     const messages = await supportTicketService.listMessages(ticketId);
     return jsonResponse(200, { ticket, messages });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -238,7 +239,7 @@ export const sendSupportTicketMessage: APIGatewayProxyHandler = async (event) =>
     });
   } catch (error: unknown) {
     log.error("Error sending support ticket message", { error: errorMessage(error) });
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -292,7 +293,7 @@ export const claimSupportTicket: APIGatewayProxyHandler = async (event) => {
       status: result.status,
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -349,7 +350,7 @@ export const blockSupportTicket: APIGatewayProxyHandler = async (event) => {
       systemMessage: result.systemMessage,
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -400,6 +401,6 @@ export const resolveSupportTicket: APIGatewayProxyHandler = async (event) => {
       resolutionMessage: result.resolutionMessage,
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };

@@ -1,4 +1,5 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
+import { serverErrorResponse } from "../../../shared/http";
 import { GetCommand, PutCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { randomUUID } from "node:crypto";
 import { getEnv } from "../../../config/env";
@@ -64,8 +65,6 @@ const env = getEnv();
 const docClient = getDocumentClient();
 const tableName = env.dynamodbTable;
 
-const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : "Internal Server Error";
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
 
 export const createJob: APIGatewayProxyHandler = async (event) => {
@@ -203,7 +202,7 @@ export const createJob: APIGatewayProxyHandler = async (event) => {
 
     return jsonResponse(201, { id: vacancyUuid, ...item });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -454,7 +453,7 @@ export const updateJob: APIGatewayProxyHandler = async (event) => {
 
     return jsonResponse(200, { id, ...result.Attributes });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -508,6 +507,6 @@ export const deleteJob: APIGatewayProxyHandler = async (event) => {
 
     return jsonResponse(200, { success: true, id, estado: "CERRADA" });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };

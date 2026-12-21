@@ -3,19 +3,11 @@ import type { ModerationAiResult } from "../domain/ai";
 import { getAiApiKey, getAiProvider } from "./ai-config";
 import { DeepSeekProvider } from "./deepseek.provider";
 import { GeminiProvider } from "./gemini.provider";
+import { safeNoKeyResult } from "./moderation-fallback";
 
 const log = logger.child({ module: "ai.providers" });
 
 export type ModerationContext = "VACANCY" | "POST" | "COMMENT";
-
-function safeFallback(confidence: number): ModerationAiResult {
-  return {
-    safe: true,
-    confidence,
-    flaggedCategories: [],
-    reason: null,
-  };
-}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -79,8 +71,8 @@ export async function moderateTextWithAi(
     }
   }
 
-  // Modo de desarrollo o sin keys configuradas: se asume limpio
-  return safeFallback(1.0);
+  // No provider/key available or all providers failed: fail closed in production.
+  return safeNoKeyResult();
 }
 
 /**
@@ -140,7 +132,7 @@ export async function moderateImageWithAi(
     }
   }
 
-  return safeFallback(1.0);
+  return safeNoKeyResult();
 }
 
 /**
@@ -216,5 +208,5 @@ export async function moderateDocumentWithAi(
     }
   }
 
-  return safeFallback(1.0);
+  return safeNoKeyResult();
 }

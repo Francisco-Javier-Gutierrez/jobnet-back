@@ -1,4 +1,5 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
+import { serverErrorResponse } from "../../../shared/http";
 import { GetCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { getEnv } from "../../../config/env";
 import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
@@ -44,16 +45,26 @@ export const getAuditLogs: APIGatewayProxyHandler = async (event) => {
     );
     if (denied) return denied;
 
-    const result = await docClient.send(
-      new QueryCommand({
-        TableName: tableName,
-        IndexName: "GSI1",
-        KeyConditionExpression: "GSI1PK = :gsiPk",
-        ExpressionAttributeValues: { ":gsiPk": Prefix.AUDIT_LOGS_INDEX },
-      }),
-    );
+    const items: DynamoRecord[] = [];
+    let lastKey: Record<string, unknown> | undefined;
+    let pages = 0;
+    do {
+      if (pages >= 10) break;
+      pages += 1;
+      const result = await docClient.send(
+        new QueryCommand({
+          TableName: tableName,
+          IndexName: "GSI1",
+          KeyConditionExpression: "GSI1PK = :gsiPk",
+          ExpressionAttributeValues: { ":gsiPk": Prefix.AUDIT_LOGS_INDEX },
+          ...(lastKey ? { ExclusiveStartKey: lastKey } : {}),
+        }),
+      );
+      if (result.Items?.length) items.push(...(result.Items as DynamoRecord[]));
+      lastKey = result.LastEvaluatedKey as Record<string, unknown> | undefined;
+    } while (lastKey);
 
-    const logs = ((result.Items ?? []) as DynamoRecord[])
+    const logs = items
       .map((item) => ({
         id: str(item.auditId) || extractIdFromPk(str(item.PK), Prefix.AUDIT),
         targetId: str(item.targetId),
@@ -69,7 +80,7 @@ export const getAuditLogs: APIGatewayProxyHandler = async (event) => {
 
     return jsonResponse(200, logs);
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -81,16 +92,26 @@ export const getBlockedDomains: APIGatewayProxyHandler = async (event) => {
     );
     if (denied) return denied;
 
-    const result = await docClient.send(
-      new QueryCommand({
-        TableName: tableName,
-        IndexName: "GSI1",
-        KeyConditionExpression: "GSI1PK = :gsiPk",
-        ExpressionAttributeValues: { ":gsiPk": Prefix.BLOCKED_DOMAINS_INDEX },
-      }),
-    );
+    const domainItems: DynamoRecord[] = [];
+    let lastKey: Record<string, unknown> | undefined;
+    let pages = 0;
+    do {
+      if (pages >= 10) break;
+      pages += 1;
+      const result = await docClient.send(
+        new QueryCommand({
+          TableName: tableName,
+          IndexName: "GSI1",
+          KeyConditionExpression: "GSI1PK = :gsiPk",
+          ExpressionAttributeValues: { ":gsiPk": Prefix.BLOCKED_DOMAINS_INDEX },
+          ...(lastKey ? { ExclusiveStartKey: lastKey } : {}),
+        }),
+      );
+      if (result.Items?.length) domainItems.push(...(result.Items as DynamoRecord[]));
+      lastKey = result.LastEvaluatedKey as Record<string, unknown> | undefined;
+    } while (lastKey);
 
-    const domains = ((result.Items ?? []) as DynamoRecord[]).map((item) => ({
+    const domains = domainItems.map((item) => ({
       domain: str(item.domain) || extractIdFromPk(str(item.PK), Prefix.BLOCKED_DOMAIN),
       blockedAt: str(item.blockedAt),
       reason: str(item.reason),
@@ -99,7 +120,7 @@ export const getBlockedDomains: APIGatewayProxyHandler = async (event) => {
 
     return jsonResponse(200, domains);
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -213,7 +234,7 @@ export const toggleUserBlock: APIGatewayProxyHandler = async (event) => {
 
     return jsonResponse(200, { success: true, userId, blocked });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -266,6 +287,6 @@ export const getModeratorConcurrencyAlerts: APIGatewayProxyHandler = async (even
       anomalies,
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };

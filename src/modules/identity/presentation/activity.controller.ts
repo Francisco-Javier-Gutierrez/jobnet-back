@@ -1,4 +1,5 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
+import { serverErrorResponse } from "../../../shared/http";
 import { BatchGetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { getEnv } from "../../../config/env";
 import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
@@ -19,9 +20,6 @@ const docClient = getDocumentClient();
 const tableName = env.dynamodbTable;
 
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
-const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : "Internal Server Error";
-
 const parsePage = (value: string | undefined): number => {
   const parsed = value ? Number.parseInt(value, 10) : 1;
   return Number.isFinite(parsed) && parsed >= 1 ? parsed : 1;
@@ -65,7 +63,7 @@ export const getProfileVacancies: APIGatewayProxyHandler = async (event) => {
 
     return jsonResponse(200, { data: enriched, total, page, totalPages });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -103,7 +101,7 @@ export const getProfilePosts: APIGatewayProxyHandler = async (event) => {
 
     return jsonResponse(200, { data: enriched, total, page, totalPages });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -223,6 +221,6 @@ export const getProfileBookmarks: APIGatewayProxyHandler = async (event) => {
       totalPages,
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };

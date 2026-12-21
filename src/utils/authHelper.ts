@@ -30,10 +30,19 @@ export const getVerifier = (): TokenVerifier | null => {
   }
 
   if (!verifierInstance) {
+    const clientId = process.env.COGNITO_CLIENT_ID?.trim();
+    if (!clientId) {
+      // Fail closed: without the expected app client the verifier cannot bind
+      // tokens to this application (audience/client_id validation).
+      console.error(
+        "COGNITO_CLIENT_ID is not configured; JWT verification disabled (fail-closed).",
+      );
+      return null;
+    }
     verifierInstance = createTokenVerifier({
       userPoolId: userPoolId as string,
       tokenUse: null,
-      clientId: process.env.COGNITO_CLIENT_ID?.trim() || null,
+      clientId,
     });
   }
   return verifierInstance;

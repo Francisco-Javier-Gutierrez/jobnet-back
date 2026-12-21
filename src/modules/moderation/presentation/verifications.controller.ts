@@ -1,4 +1,5 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
+import { serverErrorResponse } from "../../../shared/http";
 import { GetCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { getEnv } from "../../../config/env";
 import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
@@ -20,9 +21,6 @@ const env = getEnv();
 const docClient = getDocumentClient();
 const tableName = env.dynamodbTable;
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
-const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
-
 const authorizeModerator = async (
   event: Parameters<APIGatewayProxyHandler>[0],
   deniedMessage: string,
@@ -73,7 +71,7 @@ export const getVerificationRequests: APIGatewayProxyHandler = async (event) => 
 
     return jsonResponse(200, requests);
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -163,6 +161,6 @@ export const resolveVerification: APIGatewayProxyHandler = async (event) => {
       estatusVerificacion,
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };

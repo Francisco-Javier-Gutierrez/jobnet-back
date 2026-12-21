@@ -97,7 +97,7 @@ describe("moderator verifications handlers", () => {
       mockDynamoSend.mockRejectedValueOnce(new Error("DB error"));
       const response = await getVerificationRequests({} as any, {} as any, () => {});
       expect(response.statusCode).toBe(500);
-      expect(JSON.parse(response.body).error).toBe("DB error");
+      expect(JSON.parse(response.body).error).toBe("Error interno del servidor");
     });
   });
 
@@ -212,7 +212,7 @@ describe("moderator verifications handlers", () => {
 
       const response = await resolveVerification(event, {} as any, () => {});
       expect(response.statusCode).toBe(500);
-      expect(JSON.parse(response.body).error).toBe("DB error");
+      expect(JSON.parse(response.body).error).toBe("Error interno del servidor");
     });
   });
 });

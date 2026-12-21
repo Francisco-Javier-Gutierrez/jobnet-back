@@ -123,7 +123,8 @@ export const getIncidents: APIGatewayProxyHandler = async (event) => {
 
     return respond(200, incidents);
   } catch (error: unknown) {
-    return respond(500, { error: errorMessage(error) });
+    log.error("Unhandled incidents handler error", { error: errorMessage(error) });
+    return respond(500, { error: "Error interno del servidor" });
   }
 };
 
@@ -404,7 +405,8 @@ export const createIncident: APIGatewayProxyHandler = async (event) => {
       ...cleanItem,
     });
   } catch (error: unknown) {
-    return respond(500, { error: errorMessage(error) });
+    log.error("Unhandled incidents handler error", { error: errorMessage(error) });
+    return respond(500, { error: "Error interno del servidor" });
   }
 };
 
@@ -1405,6 +1407,7 @@ export const resolveIncident: APIGatewayProxyHandler = async (event) => {
       action,
     });
   } catch (error: unknown) {
-    return respond(500, { error: errorMessage(error) });
+    log.error("Unhandled incidents handler error", { error: errorMessage(error) });
+    return respond(500, { error: "Error interno del servidor" });
   }
 };

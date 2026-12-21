@@ -43,6 +43,9 @@ vi.mock("@aws-sdk/lib-dynamodb", () => ({
   UpdateCommand: class {
     constructor(public params: any) {}
   },
+  TransactWriteCommand: class {
+    constructor(public params: any) {}
+  },
 }));
 
 import { applyToJob } from "../../modules/applications/presentation/application-apply.controller";
@@ -240,18 +243,14 @@ describe("applications apply handler", () => {
         alertaAltaDemandaEnviada: false,
       },
     });
-    // 2. Put employer-view
+    // 2. Atomic application transaction (employer view + candidate view + chat + slot)
     mockDynamoSend.mockResolvedValueOnce({});
-    // 3. Put candidate-view
-    mockDynamoSend.mockResolvedValueOnce({});
-    // 4. Put chat initial message
-    mockDynamoSend.mockResolvedValueOnce({});
-    // 5. Query applicants count: returns 50
+    // 3. Query applicants count: returns 50
     mockDynamoSend.mockResolvedValueOnce({
       Count: 50,
       Items: new Array(50).fill({ candidateId: "c" }),
     });
-    // 6. UpdateCommand to set alertaAltaDemandaEnviada = true
+    // 4. UpdateCommand to set alertaAltaDemandaEnviada = true
     mockDynamoSend.mockResolvedValueOnce({});
 
     const { createUserNotification } = await import("../../utils/webPushService");
@@ -289,13 +288,9 @@ describe("applications apply handler", () => {
         alertaAltaDemandaEnviada: true,
       },
     });
-    // 2. Put employer-view
+    // 2. Atomic application transaction
     mockDynamoSend.mockResolvedValueOnce({});
-    // 3. Put candidate-view
-    mockDynamoSend.mockResolvedValueOnce({});
-    // 4. Put chat initial message
-    mockDynamoSend.mockResolvedValueOnce({});
-    // 5. Query applicants count returns 50
+    // 3. Query applicants count returns 50
     mockDynamoSend.mockResolvedValueOnce({
       Count: 50,
       Items: new Array(50).fill({ candidateId: "c" }),
@@ -322,9 +317,7 @@ describe("applications apply handler", () => {
         empresaUuid: "company-alpha",
       },
     });
-    mockDynamoSend.mockResolvedValueOnce({}); // Put employer view
-    mockDynamoSend.mockResolvedValueOnce({}); // Put candidate view
-    mockDynamoSend.mockResolvedValueOnce({}); // Put chat message
+    mockDynamoSend.mockResolvedValueOnce({}); // Atomic application transaction
     mockDynamoSend.mockResolvedValueOnce({
       Count: 1,
       Items: [{ candidateId: "cand-1" }],
@@ -367,9 +360,7 @@ describe("applications apply handler", () => {
         empresaUuid: "company-alpha",
       },
     });
-    mockDynamoSend.mockResolvedValueOnce({}); // Put employer view
-    mockDynamoSend.mockResolvedValueOnce({}); // Put candidate view
-    mockDynamoSend.mockResolvedValueOnce({}); // Put chat message
+    mockDynamoSend.mockResolvedValueOnce({}); // Atomic application transaction
     mockDynamoSend.mockResolvedValueOnce({
       Count: 3,
       Items: [{ candidateId: "c1" }, { candidateId: "c2" }, { candidateId: "c3" }],
@@ -411,9 +402,7 @@ describe("applications apply handler", () => {
         empresaUuid: "company-alpha",
       },
     });
-    mockDynamoSend.mockResolvedValueOnce({}); // Put employer view
-    mockDynamoSend.mockResolvedValueOnce({}); // Put candidate view
-    mockDynamoSend.mockResolvedValueOnce({}); // Put chat message
+    mockDynamoSend.mockResolvedValueOnce({}); // Atomic application transaction
     mockDynamoSend.mockResolvedValueOnce({
       Count: 5,
       Items: new Array(5).fill({ candidateId: "c" }),
@@ -440,6 +429,35 @@ describe("applications apply handler", () => {
         message: expect.stringContaining("5 postulaciones acumuladas"),
       }),
     );
+  });
+
+  it("should return 409 when the atomic maxPostulantes slot reservation conflicts", async () => {
+    mockDynamoSend.mockResolvedValueOnce({
+      Item: { estado: "Activa", maxPostulantes: 1, empresaUuid: "company-1" },
+    });
+    mockDynamoSend.mockResolvedValueOnce({ Items: [] }); // current count 0
+    mockDynamoSend.mockRejectedValueOnce(
+      Object.assign(new Error("Transaction cancelled"), {
+        name: "TransactionCanceledException",
+        CancellationReasons: [
+          { Code: "None" },
+          { Code: "None" },
+          { Code: "None" },
+          { Code: "ConditionalCheckFailed" },
+        ],
+      }),
+    );
+
+    const res = await applyToJob(
+      {
+        pathParameters: { id: "job-1" },
+        body: JSON.stringify({ candidateId: "cand-1" }),
+      } as any,
+      {} as any,
+      () => {},
+    );
+    expect(res.statusCode).toBe(409);
+    expect(JSON.parse(res.body).error).toContain("límite de postulantes");
   });
 
   it("should return 500 on unexpected database error", async () => {

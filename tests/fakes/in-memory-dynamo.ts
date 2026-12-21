@@ -157,6 +157,38 @@ export function createInMemoryDynamo(initialItems: DynamoItem[] = []): InMemoryD
         return query(params);
       case "UpdateCommand":
         return update(params);
+      case "TransactWriteCommand": {
+        const items = (params.TransactItems ?? []) as Array<Record<string, unknown>>;
+        // Pre-validate conditions before mutating (best-effort transaction semantics).
+        for (let index = 0; index < items.length; index += 1) {
+          const entry = items[index];
+          const put = entry.Put as Record<string, unknown> | undefined;
+          if (put) {
+            const item = put.Item as DynamoItem;
+            const exists = store.has(itemKey(item as { PK?: unknown; SK?: unknown }));
+            const condition = String(put.ConditionExpression ?? "");
+            if (condition.includes("attribute_not_exists") && exists) {
+              const err = Object.assign(new Error("Transaction cancelled"), {
+                name: "TransactionCanceledException",
+                CancellationReasons: items.map((_, reasonIndex) => ({
+                  Code: reasonIndex === index ? "ConditionalCheckFailed" : "None",
+                })),
+              });
+              throw err;
+            }
+          }
+        }
+        for (const entry of items) {
+          const put = entry.Put as Record<string, unknown> | undefined;
+          if (put) {
+            const item = put.Item as DynamoItem;
+            store.set(itemKey(item as { PK?: unknown; SK?: unknown }), clone(item));
+          }
+          const upd = entry.Update as Record<string, unknown> | undefined;
+          if (upd) update(upd);
+        }
+        return {};
+      }
       case "ScanCommand": {
         const queued = scanQueue.shift();
         if (queued) return { Items: clone(queued), Count: queued.length };

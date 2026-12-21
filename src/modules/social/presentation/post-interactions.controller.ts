@@ -1,4 +1,5 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
+import { serverErrorResponse } from "../../../shared/http";
 import { jsonResponse, parseJsonBody } from "../../../shared/http";
 import type { LambdaHttpResponse } from "../../../shared/http";
 import { evaluatePreAi } from "../../../utils/preAiFilter";
@@ -20,9 +21,6 @@ interface InteractionBody {
   content?: string;
   parentId?: string;
 }
-
-const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : "Internal Server Error";
 
 const unauthorized = (): LambdaHttpResponse =>
   jsonResponse(401, { error: "No autorizado. Inicie sesión para continuar." });
@@ -66,7 +64,7 @@ const makeTogglePostReaction =
         userUuid,
       });
     } catch (error: unknown) {
-      return jsonResponse(500, { error: errorMessage(error) });
+      return serverErrorResponse(error);
     }
   };
 
@@ -141,7 +139,7 @@ export const addCommentPost: APIGatewayProxyHandler = async (event) => {
     }
     return jsonResponse(201, comment);
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };
 
@@ -184,6 +182,6 @@ export const deleteCommentPost: APIGatewayProxyHandler = async (event) => {
       ...(outcome.isDeleted ? { isDeleted: true } : {}),
     });
   } catch (error: unknown) {
-    return jsonResponse(500, { error: errorMessage(error) });
+    return serverErrorResponse(error);
   }
 };

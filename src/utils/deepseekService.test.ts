@@ -4,6 +4,7 @@ import {
   moderateImageWithDeepSeek,
   rankCandidatesForVacancyWithDeepSeek,
 } from "./deepseekService";
+import { normalizeModerationPayload } from "../modules/ai/domain/moderation";
 
 describe("DeepSeek AI Service - Moderation & ATS Ranking", () => {
   const originalEnv = process.env;
@@ -107,7 +108,15 @@ describe("DeepSeek AI Service - Moderation & ATS Ranking", () => {
       expect(result.flaggedCategories).toContain("SCAM");
     });
 
-    it("should handle API failure gracefully without crashing", async () => {
+    it("should treat a non-boolean safe flag as unsafe", () => {
+    const result = normalizeModerationPayload(
+      { safe: "false", confidence: 0.9, flaggedCategories: [], reason: null },
+      0.95,
+    );
+    expect(result.safe).toBe(false);
+  });
+
+  it("should handle API failure gracefully without crashing", async () => {
       vi.spyOn(global, "fetch").mockResolvedValueOnce({
         ok: false,
         status: 500,

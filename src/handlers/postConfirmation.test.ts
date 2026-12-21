@@ -89,7 +89,7 @@ describe("postConfirmation handler", () => {
     expect(mockDynamoSend).toHaveBeenCalled();
   });
 
-  it("should auto-verify ORGANIZACION when email has a private corporate domain", async () => {
+  it("should keep ORGANIZACION as pending manual verification even with a private corporate domain", async () => {
     const event = createEvent("ORGANIZACION", "Tech Solutions Corp");
     event.request.userAttributes.email = "recruiter@techsolutions.mx";
 
@@ -102,9 +102,9 @@ describe("postConfirmation handler", () => {
     expect(putCall).toBeDefined();
     const savedItem = putCall[0].input.Item;
     expect(savedItem.tipoUsuario).toBe("ORGANIZACION");
-    expect(savedItem.organizacionVerificada).toBe(true);
-    expect(savedItem.estatusVerificacion).toBe("VERIFICADA");
-    expect(savedItem.metodoVerificacion).toBe("AUTOMATICO_DOMINIO_CORPORATIVO");
+    expect(savedItem.organizacionVerificada).toBe(false);
+    expect(savedItem.estatusVerificacion).toBe("PENDIENTE");
+    expect(savedItem.metodoVerificacion).toBe("MANUAL_PENDIENTE");
     expect(savedItem.dominioCorporativo).toBe("techsolutions.mx");
   });
 
