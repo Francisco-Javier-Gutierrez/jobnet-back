@@ -21,7 +21,6 @@ export const ALLOWED_CONTENT_TYPES = new Set([
   "image/png",
   "image/webp",
   "image/gif",
-  "image/svg+xml",
   "application/msword",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   "application/vnd.ms-excel",
@@ -47,6 +46,14 @@ const DANGEROUS_EXTENSIONS = new Set([
   "wsf",
   "dll",
   "sys",
+  "svg",
+  "html",
+  "htm",
+  "xhtml",
+  "php",
+  "phtml",
+  "py",
+  "rb",
 ]);
 
 const KNOWN_EXTENSIONS = new Set([
@@ -54,6 +61,8 @@ const KNOWN_EXTENSIONS = new Set([
   "png",
   "jpg",
   "jpeg",
+  "webp",
+  "gif",
   "doc",
   "docx",
   "xls",
@@ -67,6 +76,8 @@ const KNOWN_EXTENSIONS = new Set([
   "sh",
   "js",
   "vbs",
+  "svg",
+  "html",
 ]);
 
 const CHAT_ALLOWED_EXTENSIONS = new Set(["jpg", "jpeg", "png", "webp", "gif", "pdf"]);
@@ -106,6 +117,12 @@ export function validateUploadRequest(input: UploadRequestInput): UploadValidati
   if (parts.length > 1) {
     if (DANGEROUS_EXTENSIONS.has(finalExt)) {
       return { ok: false, error: "Extensión de archivo peligrosa no permitida." };
+    }
+    if (contentType === "image/svg+xml" || finalExt === "svg") {
+      return {
+        ok: false,
+        error: "Los archivos SVG no están permitidos por motivos de seguridad.",
+      };
     }
     if (parts.length > 2) {
       for (let i = 1; i < parts.length - 1; i++) {
