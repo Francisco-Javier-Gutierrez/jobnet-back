@@ -1,16 +1,17 @@
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient, ScanCommand, BatchWriteCommand } from "@aws-sdk/lib-dynamodb";
 
-// Configurar el uso del perfil terra-profile
-process.env.AWS_PROFILE = "terra-profile";
-
-const client = new DynamoDBClient({ region: "us-east-1" });
+const client = new DynamoDBClient({ region: process.env.AWS_REGION || "us-east-1" });
 const docClient = DynamoDBDocumentClient.from(client);
 
-const TABLE_NAME = process.env.DYNAMODB_TABLE || "jobnet-jobs-prod";
+const TABLE_NAME = process.env.DYNAMODB_TABLE || "";
+if (!TABLE_NAME) {
+  console.error("Define DYNAMODB_TABLE explícitamente antes de ejecutar el backfill.");
+  process.exit(1);
+}
 
 async function run() {
-  console.log(`Starting backfill on table: ${TABLE_NAME} using profile: terra-profile`);
+  console.log(`Starting backfill on table: ${TABLE_NAME}`);
   let lastEvaluatedKey = undefined;
   let itemsToUpdate = [];
   let updatedCount = 0;
