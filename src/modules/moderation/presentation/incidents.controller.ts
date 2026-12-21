@@ -142,7 +142,6 @@ export const createIncident: APIGatewayProxyHandler = async (event) => {
     const companyName = str(body.companyName);
     const candidateId = str(body.candidateId);
     const candidateName = str(body.candidateName);
-    const reporterId = str(body.reporterId);
     const targetType = str(body.targetType);
     const targetId = str(body.targetId);
     const targetTitle = str(body.targetTitle);
@@ -243,7 +242,7 @@ export const createIncident: APIGatewayProxyHandler = async (event) => {
       candidateId: resolvedCandidateId || candidateId || (isCandidate ? auth.userId : ""),
       candidateName: resolvedCandidateName || candidateName || "",
       // Authenticated identity always wins over client-supplied reporter fields (prevents impersonation).
-      reporterId: auth.userId || reporterId || "",
+      reporterId: auth.userId || "",
       reporter: auth.email || reporter || "Anónimo",
       reason,
       severity: severity || "media",
@@ -306,9 +305,10 @@ export const createIncident: APIGatewayProxyHandler = async (event) => {
     // Si una vacante acumula 5 o más reportes independientes en menos de 12 horas,
     // se activa automáticamente la bandera de "Revisión Obligatoria" y estado "EVALUACION".
     let autoSuspended = false;
-    let incidentCount = 1;
+    let incidentCount = 0;
+    const reportTargetJobId = resolvedJobId || jobId;
 
-    if (jobId) {
+    if (reportTargetJobId) {
       const twelveHoursAgo = new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString();
 
       const existingReportsResult = await docClient.send(
@@ -319,13 +319,19 @@ export const createIncident: APIGatewayProxyHandler = async (event) => {
           ExpressionAttributeValues: {
             ":sk": "METADATA",
             ":prefix": `${Prefix.INCIDENT}#`,
-            ":jobId": jobId,
+            ":jobId": reportTargetJobId,
             ":twelveHoursAgo": twelveHoursAgo,
           },
         }),
       );
 
-      incidentCount = (existingReportsResult.Items || []).length;
+      const reporterIds = new Set<string>();
+      for (const item of (existingReportsResult.Items || []) as DynamoRecord[]) {
+        const reporterId = str(item.reporterId);
+        if (reporterId) reporterIds.add(reporterId);
+      }
+      if (auth.userId) reporterIds.add(auth.userId);
+      incidentCount = reporterIds.size;
 
       if (incidentCount >= 5) {
         autoSuspended = true;
@@ -335,7 +341,7 @@ export const createIncident: APIGatewayProxyHandler = async (event) => {
         await docClient.send(
           new UpdateCommand({
             TableName: tableName,
-            Key: Keys.vacancy(jobId),
+            Key: Keys.vacancy(reportTargetJobId),
             UpdateExpression:
               "SET estado = :evalState, banderaRevisionObligatoria = :flag, fechaLimiteApelacion = :grace, motivoSuspensionAutomatica = :reason",
             ExpressionAttributeValues: {
@@ -350,7 +356,7 @@ export const createIncident: APIGatewayProxyHandler = async (event) => {
 
         // RF-73: Registra auditoría automática
         await saveAuditLog({
-          targetId: jobId,
+          targetId: reportTargetJobId,
           targetType: "VACANTE",
           action: "SUSPENSION_AUTOMATICA_RF72",
           reason: "Acumulación de 5 o más denuncias en menos de 12 horas (RF-72)",
@@ -1277,8 +1283,8 @@ export const resolveIncident: APIGatewayProxyHandler = async (event) => {
           );
         }
       }
-    } else if (str(incident.targetCandidateId)) {
-      const targetCandidateId = str(incident.targetCandidateId);
+    } else if (str(incident.candidateId) || str(incident.targetCandidateId)) {
+      const targetCandidateId = str(incident.candidateId) || str(incident.targetCandidateId);
       if (action === "block") {
         const timestamp = new Date().toISOString();
         await docClient.send(
@@ -1286,13 +1292,15 @@ export const resolveIncident: APIGatewayProxyHandler = async (event) => {
             TableName: tableName,
             Key: Keys.profile(targetCandidateId),
             UpdateExpression:
-              "SET estatus = :st, estadoCuenta = :ec, bloqueada = :b, suspensionReason = :sr, updatedAt = :u",
+              "SET estatus = :st, estadoCuenta = :ec, bloqueada = :b, suspensionReason = :sr, updatedAt = :u, GSI1PK = :gsiPk, GSI1SK = :gsiSk",
             ExpressionAttributeValues: {
               ":st": "Suspendida",
               ":ec": "SUSPENDIDA",
               ":b": true,
               ":sr": incidentReason || "Infracción de términos",
               ":u": timestamp,
+              ":gsiPk": Prefix.PROFILE_INDEX,
+              ":gsiSk": "ROLE#CANDIDATO#STATUS#SUSPENDIDA",
             },
           }),
         );
