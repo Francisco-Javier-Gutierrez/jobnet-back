@@ -39,6 +39,9 @@ export const Prefix = {
   BLOCKED_DOMAINS_INDEX: "BLOCKED_DOMAINS",
   SUGGESTION: "SUGGESTION",
   SUGGESTIONS_INDEX: "SUGGESTIONS",
+  UPLOAD_ACCESS: "UPLOAD_ACCESS",
+  TERMS_BROADCAST: "TERMS_BROADCAST",
+  TERMS_BROADCASTS_INDEX: "TERMS_BROADCASTS",
 } as const;
 
 export type KeyPair = { PK: string; SK: string };
@@ -253,6 +256,18 @@ export const Keys = {
   termsVersion: (versionTimestamp: string): KeyPair => ({
     PK: "CONFIG#TERMS",
     SK: `VERSION#${assertKeySegment(versionTimestamp, "versionTimestamp")}`,
+  }),
+  termsBroadcast: (
+    version: string,
+  ): KeyPair & { GSI1PK: string; GSI1SK: string } => ({
+    PK: pk(Prefix.TERMS_BROADCAST, version),
+    SK: "METADATA",
+    GSI1PK: Prefix.TERMS_BROADCASTS_INDEX,
+    GSI1SK: assertKeySegment(version, "version"),
+  }),
+  uploadAccess: (uploadKey: string, userId: string): KeyPair => ({
+    PK: pk(Prefix.UPLOAD_ACCESS, uploadKey),
+    SK: pk(Prefix.USER, userId),
   }),
 } as const;
 

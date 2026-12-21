@@ -16,12 +16,18 @@ import {
   buildUploadObjectKey,
   canReadStoredUpload,
   extractUploadKeyFromUrl,
+  isParticipantUploadFolder,
   validateStoredUploadKey,
   validateUploadRequest,
 } from "../application/upload-policy";
+import { UploadAccessService } from "../application/upload-access.service";
 
 const env = getEnv();
 const docClient = getDocumentClient();
+const uploadAccessService = new UploadAccessService({
+  client: docClient,
+  tableName: env.dynamodbTable,
+});
 
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
 
@@ -175,11 +181,25 @@ export const getViewPresignedUrl: APIGatewayProxyHandler = async (event) => {
       isAdmin: auth.isAdmin,
       isModerator: auth.isModerator,
     });
-    const allowedByRelationship =
-      !allowedByPolicy &&
-      keyValidation.folder === "resumes" &&
-      (auth.role || "").toUpperCase() === "ORGANIZACION" &&
-      (await organizationHasApplicantRelationship(auth.userId, keyValidation.ownerId));
+    let allowedByRelationship = false;
+    if (!allowedByPolicy) {
+      if (
+        keyValidation.folder === "resumes" &&
+        (auth.role || "").toUpperCase() === "ORGANIZACION"
+      ) {
+        allowedByRelationship = await organizationHasApplicantRelationship(
+          auth.userId,
+          keyValidation.ownerId,
+        );
+      } else if (isParticipantUploadFolder(keyValidation.folder)) {
+        allowedByRelationship =
+          (await uploadAccessService.hasAccess(key, auth.userId)) ||
+          (await uploadAccessService.verifyLegacyAccess(key, keyValidation.folder, {
+            userId: auth.userId,
+            email: auth.email,
+          }));
+      }
+    }
     if (!allowedByPolicy && !allowedByRelationship) {
       return fail(403, "FORBIDDEN", "Acceso no autorizado a la clave solicitada.");
     }

@@ -6,6 +6,7 @@ import { logger } from "../../../shared/logging";
 import { newId } from "../../../shared/ids";
 import { nowIso } from "../../../shared/time";
 import { createOfflineChatNotification } from "../../notifications/application/offline-notification.service";
+import { UploadAccessService } from "../../storage/application/upload-access.service";
 import { getSupportConversationLock } from "../../../utils/supportLock";
 import { sendPushToUser } from "../../../utils/webPushService";
 import { notifyAllModerators } from "../../../utils/moderatorNotifier";
@@ -149,12 +150,17 @@ export class ChatService {
   private readonly client: DynamoDBDocumentClient;
   private readonly tableName: string;
   private readonly broadcaster: WebSocketBroadcaster;
+  private readonly uploadAccess: UploadAccessService;
 
   constructor(deps: Partial<ChatServiceDeps> = {}) {
     const defaults = getRepositoryDeps();
     this.client = deps.client ?? defaults.client;
     this.tableName = deps.tableName ?? defaults.tableName;
     this.broadcaster = deps.broadcaster ?? webSocketBroadcaster;
+    this.uploadAccess = new UploadAccessService({
+      client: this.client,
+      tableName: this.tableName,
+    });
   }
 
   async listApplicationMessages(
@@ -299,6 +305,20 @@ export class ChatService {
       messageItem.attachmentType = input.attachmentType || "file";
       messageItem.attachmentName = input.attachmentName || "attachment";
       messageItem.attachmentKey = input.attachmentKey || "";
+    }
+
+    const uploadAccessCheck = await this.uploadAccess.grantForMessage({
+      senderId,
+      senderIsPrivileged: Boolean(input.allowModerator && input.isModerator),
+      participantIds: [candidateId, companyId].filter(Boolean),
+      attachmentUrl,
+      attachmentKey: input.attachmentKey,
+    });
+    if (uploadAccessCheck.unauthorized) {
+      return {
+        outcome: "forbidden",
+        error: "Forbidden: El adjunto no pertenece al remitente o no es válido.",
+      };
     }
 
     await this.client.send(new PutCommand({ TableName: this.tableName, Item: messageItem }));
@@ -573,6 +593,20 @@ export class ChatService {
       }
     }
 
+    const appealAccessCheck = await this.uploadAccess.grantForMessage({
+      senderId,
+      senderIsPrivileged: Boolean(input.isModerator),
+      participantIds: [companyId].filter(Boolean),
+      attachmentUrl,
+      attachmentKey: input.attachmentKey,
+    });
+    if (appealAccessCheck.unauthorized) {
+      return {
+        outcome: "forbidden",
+        error: "Forbidden: El adjunto no pertenece al remitente o no es válido.",
+      };
+    }
+
     await this.client.send(new PutCommand({ TableName: this.tableName, Item: messageItem }));
 
     const companyPk = Keys.user(companyId).PK;
@@ -776,6 +810,20 @@ export class ChatService {
       attachments: resolvedAttachments,
       createdAt: timestamp,
     };
+
+    const supportAccessCheck = await this.uploadAccess.grantForMessage({
+      senderId,
+      senderIsPrivileged: isMod,
+      participantIds: [str(ticket.userId), str(ticket.assignedModeratorId)].filter(Boolean),
+      attachmentUrl,
+      attachments: resolvedAttachments,
+    });
+    if (supportAccessCheck.unauthorized) {
+      return {
+        outcome: "forbidden",
+        error: "Forbidden: El adjunto no pertenece al remitente o no es válido.",
+      };
+    }
 
     await this.client.send(new PutCommand({ TableName: this.tableName, Item: messageItem }));
     await this.client.send(

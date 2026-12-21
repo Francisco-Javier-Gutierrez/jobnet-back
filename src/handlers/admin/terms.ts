@@ -5,6 +5,7 @@
 export {
   DEFAULT_TERMS,
   compareSemver,
+  processPendingTermsBroadcasts,
   publishAndBroadcastTerms,
   syncPublishedTerms,
 } from "../../modules/admin/application/terms.service";

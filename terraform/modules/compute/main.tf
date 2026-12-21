@@ -350,6 +350,48 @@ resource "aws_lambda_event_source_mapping" "suspension_stream" {
   }
 }
 
+# DynamoDB Stream trigger for new terms broadcast jobs (INSERT of TERMS_BROADCAST#*)
+resource "aws_lambda_event_source_mapping" "terms_broadcast_stream" {
+  event_source_arn  = var.dynamodb_table_stream_arn
+  function_name     = aws_lambda_function.terms_sync.arn
+  starting_position = "LATEST"
+  batch_size        = 10
+
+  filter_criteria {
+    filter {
+      pattern = jsonencode({
+        eventName = ["INSERT"]
+        dynamodb = {
+          NewImage = {
+            PK = { S = [{ prefix = "TERMS_BROADCAST#" }] }
+          }
+        }
+      })
+    }
+  }
+}
+
+# Scheduled retry to resume terms broadcast jobs left in PROCESSING
+resource "aws_cloudwatch_event_rule" "terms_broadcast_retry" {
+  name                = "jobnet-terms-broadcast-retry-${var.environment}"
+  description         = "Resumes pending JobNet terms broadcast notifications"
+  schedule_expression = "rate(5 minutes)"
+}
+
+resource "aws_cloudwatch_event_target" "terms_broadcast_retry" {
+  rule      = aws_cloudwatch_event_rule.terms_broadcast_retry.name
+  target_id = "terms-sync"
+  arn       = aws_lambda_function.terms_sync.arn
+}
+
+resource "aws_lambda_permission" "eventbridge_terms_sync" {
+  statement_id  = "AllowExecutionFromEventBridgeTermsRetry"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.terms_sync.function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.terms_broadcast_retry.arn
+}
+
 # Permission for Cognito to invoke post_confirmation Lambda
 resource "aws_lambda_permission" "cognito_post_confirmation" {
   statement_id  = "AllowExecutionFromCognitoUserPool"
