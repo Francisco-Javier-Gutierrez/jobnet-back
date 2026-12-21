@@ -1,4 +1,5 @@
 import { GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
+import { isOfflineLocalRuntime, isTestRuntime } from "../config/env";
 import { getDocumentClient } from "../infrastructure/aws/dynamo.client";
 import {
   createTokenVerifier,
@@ -22,8 +23,8 @@ export const getVerifier = (): TokenVerifier | null => {
   const isLocal =
     userPoolId === "us-east-1_local" ||
     !userPoolId ||
-    process.env.IS_OFFLINE === "true" ||
-    process.env.NODE_ENV === "test";
+    isOfflineLocalRuntime() ||
+    isTestRuntime();
 
   if (isLocal) {
     return null;
@@ -53,23 +54,22 @@ export { normalizeRole };
 
 /**
  * Header-based identity (x-user-id / x-user-role / x-user-email) is ONLY allowed
- * for local development (IS_OFFLINE=true) and the automated test runner.
+ * for local development (IS_OFFLINE=true, never in production) and the
+ * automated test runner (NODE_ENV=test + VITEST=true).
  * In production, identity must always come from a verified Cognito authorizer/JWT.
  */
 export const isHeaderAuthAllowed = (): boolean =>
-  process.env.IS_OFFLINE === "true" ||
-  process.env.NODE_ENV === "test" ||
-  process.env.VITEST === "true";
+  isTestRuntime() || isOfflineLocalRuntime();
 
 /**
- * TEMPORARY F3 SHIM: legacy tests call handlers with no headers under NODE_ENV=test.
- * Real requests either have headers/authorizer claims or run in production where this returns false.
- * Remove once legacy tests are migrated to authenticated fixtures.
+ * TEMPORARY F3 SHIM: legacy tests call handlers with no headers under the
+ * Vitest runner. Real requests either have headers/authorizer claims or run in
+ * production where this returns false.
  */
 export const isLegacyHeaderlessTestEvent = (
   event: { headers?: Record<string, unknown> | null } | null | undefined,
 ): boolean =>
-  process.env.NODE_ENV === "test" &&
+  isTestRuntime() &&
   process.env.IS_OFFLINE !== "true" &&
   (event?.headers === undefined || event?.headers === null);
 
@@ -79,9 +79,7 @@ export const isPrivilegedAuth = (auth: AuthContext): boolean => auth.isAdmin || 
 const ACTIVE_ROLES = new Set(["ADMIN", "MODERATOR", "CANDIDATO", "ORGANIZACION"]);
 
 const canResolveProfileRole = (): boolean =>
-  process.env.NODE_ENV !== "test" &&
-  process.env.VITEST !== "true" &&
-  process.env.IS_OFFLINE !== "true";
+  !isTestRuntime() && !isOfflineLocalRuntime();
 
 /**
  * Cognito tokens may omit custom:role/custom:tipoUsuario (e.g. federated or

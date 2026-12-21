@@ -1,6 +1,6 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
 import { serverErrorResponse } from "../../../shared/http";
-import { getFreshEnv } from "../../../config/env";
+import { isOfflineLocalRuntime, isTestRuntime } from "../../../config/env";
 import { jsonResponse, parseJsonBody } from "../../../shared/http";
 import { logger } from "../../../shared/logging";
 import { extractAuthContext } from "../../../utils/authHelper";
@@ -29,7 +29,7 @@ export const getAppealMessages: APIGatewayProxyHandler = async (event) => {
   }
 
   const auth = await extractAuthContext(event);
-  const isTestMode = getFreshEnv().isTest;
+  const isTestMode = isTestRuntime();
   if (!auth.isAuthenticated && !isTestMode) {
     return jsonResponse(401, {
       error: "Unauthorized: Token requerido para consultar apelación",
@@ -62,10 +62,8 @@ export const sendAppealMessageHttp: APIGatewayProxyHandler = async (event) => {
 
   try {
     const auth = await extractAuthContext(event);
-    const freshEnv = getFreshEnv();
-    const isTestMode = freshEnv.isTest;
-    const isOffline = freshEnv.isOffline;
-    const legacyFallback = isTestMode || isOffline;
+    const isTestMode = isTestRuntime();
+    const legacyFallback = isTestMode || isOfflineLocalRuntime();
 
     const parseRes = parseJsonBody<AppealBody>(event.body);
     if (!parseRes.success) return jsonResponse(400, { error: "Invalid JSON body" });

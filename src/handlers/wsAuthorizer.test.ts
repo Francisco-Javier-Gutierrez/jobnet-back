@@ -254,6 +254,36 @@ describe("wsAuthorizer handler", () => {
     }
   });
 
+  it("should deny mock authorization in production even when IS_OFFLINE=true or local pool is configured", async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevPool = process.env.COGNITO_USER_POOL_ID;
+    const prevOffline = process.env.IS_OFFLINE;
+    try {
+      process.env.NODE_ENV = "production";
+      process.env.IS_OFFLINE = "true";
+      delete process.env.COGNITO_USER_POOL_ID;
+      const offlineRes = await handler({
+        queryStringParameters: { token: "local-token", role: "admin" },
+        headers: { "x-user-role": "ADMIN" },
+        methodArn: "arn:aws:execute-api:us-east-1:123456789012:api/stage/$connect",
+      });
+      expect(offlineRes.policyDocument.Statement[0].Effect).toBe("Deny");
+
+      process.env.COGNITO_USER_POOL_ID = "us-east-1_local";
+      process.env.IS_OFFLINE = "false";
+      const localPoolRes = await handler({
+        queryStringParameters: { token: "local-token", role: "admin" },
+        headers: {},
+        methodArn: "arn:aws:execute-api:us-east-1:123456789012:api/stage/$connect",
+      });
+      expect(localPoolRes.policyDocument.Statement[0].Effect).toBe("Deny");
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+      process.env.COGNITO_USER_POOL_ID = prevPool;
+      process.env.IS_OFFLINE = prevOffline;
+    }
+  });
+
   it("should deny policy on verification failure", async () => {
     mockVerify.mockRejectedValueOnce(new Error("Invalid token signature"));
 
