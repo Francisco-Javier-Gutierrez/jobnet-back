@@ -113,6 +113,10 @@ export const updateProfileSchema = z
     linkedin: shortText(2048),
     website: shortText(2048),
 
+    // Seguridad de la cuenta (solo metadatos; Cognito sigue siendo la fuente de verdad)
+    mfaConfigured: z.boolean().optional(),
+    mfaEnabled: z.boolean().optional(),
+
     // Campos privilegiados (el controller los elimina si el caller no es Admin/Mod)
     tipoUsuario: z.union([userRoleEnum, z.literal("PENDIENTE")]).optional(),
     estadoCuenta: shortText(60),

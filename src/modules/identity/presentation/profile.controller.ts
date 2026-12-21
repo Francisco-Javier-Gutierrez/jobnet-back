@@ -82,6 +82,8 @@ const PUBLIC_PROFILE_EXCLUDED_FIELDS = [
   "suspendedByUserId",
   "dictamenByRole",
   "dictamenByUserId",
+  "mfaConfigured",
+  "mfaEnabled",
 ] as const;
 
 const PROFILE_LIST_EXCLUDED_FIELDS = [
@@ -110,6 +112,8 @@ const PROFILE_LIST_EXCLUDED_FIELDS = [
   "suspendedByUserId",
   "dictamenByRole",
   "dictamenByUserId",
+  "mfaConfigured",
+  "mfaEnabled",
 ] as const;
 
 const stripFields = (
