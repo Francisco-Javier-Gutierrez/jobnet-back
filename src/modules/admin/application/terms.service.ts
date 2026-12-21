@@ -1,11 +1,16 @@
-import { GetCommand, QueryCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
+import {
+  GetCommand,
+  QueryCommand,
+  TransactWriteCommand,
+  UpdateCommand,
+} from "@aws-sdk/lib-dynamodb";
 import { getEnv } from "../../../config/env";
 import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
 import { Keys, Prefix } from "../../../shared/db/keys";
+import { newId } from "../../../shared/ids";
 import { logger } from "../../../shared/logging";
 import { nowIso } from "../../../shared/time";
 import { saveAuditLog } from "../../../handlers/moderator/common";
-import { getAllPushSubscribers } from "../../../utils/webPushService";
 import { notificationService } from "../../notifications/application/notification.service";
 
 export const DEFAULT_TERMS = {
@@ -46,47 +51,6 @@ export const compareSemver = (a: string = "0.0.0", b: string = "0.0.0"): number 
     if (va < vb) return -1;
   }
   return 0;
-};
-
-const getAllRegisteredUserIds = async (): Promise<string[]> => {
-  const userIds = new Set<string>();
-  try {
-    let exclusiveStartKey: Record<string, unknown> | undefined;
-    do {
-      const profileRes = await docClient.send(
-        new QueryCommand({
-          TableName: tableName,
-          IndexName: "GSI1",
-          KeyConditionExpression: "GSI1PK = :pk",
-          ExpressionAttributeValues: { ":pk": Prefix.PROFILE_INDEX },
-          ProjectionExpression: "PK",
-          ExclusiveStartKey: exclusiveStartKey,
-        }),
-      );
-      for (const item of (profileRes.Items ?? []) as Array<Record<string, unknown>>) {
-        const uid = str(item.PK).replace(/^USER#/, "");
-        if (uid) userIds.add(uid);
-      }
-      exclusiveStartKey = profileRes.LastEvaluatedKey as Record<string, unknown> | undefined;
-    } while (exclusiveStartKey);
-  } catch (profErr: unknown) {
-    log.warn("Error al consultar perfiles registrados para notificación de términos", {
-      error: profErr instanceof Error ? profErr.message : String(profErr),
-    });
-  }
-
-  try {
-    const subscribers = await getAllPushSubscribers();
-    for (const sub of subscribers || []) {
-      if (sub.userId) userIds.add(sub.userId);
-    }
-  } catch (subErr: unknown) {
-    log.warn("Error al obtener suscriptores push para notificación de términos", {
-      error: subErr instanceof Error ? subErr.message : String(subErr),
-    });
-  }
-
-  return Array.from(userIds);
 };
 
 export interface PublishTermsParams {
@@ -138,6 +102,19 @@ const persistTermsAndBroadcast = async (
     updatedBy,
   };
   const versionItem = { ...item, ...Keys.termsVersion(now) };
+  const broadcastJob = notifyUsers
+    ? {
+        ...Keys.termsBroadcast(version),
+        version,
+        summary,
+        effectiveDate,
+        status: "PENDING",
+        notifiedCount: 0,
+        createdAt: now,
+        updatedAt: now,
+        updatedBy,
+      }
+    : null;
 
   try {
     await docClient.send(
@@ -162,6 +139,17 @@ const persistTermsAndBroadcast = async (
               ConditionExpression: "attribute_not_exists(PK)",
             },
           },
+          ...(broadcastJob
+            ? [
+                {
+                  Put: {
+                    TableName: tableName,
+                    Item: broadcastJob,
+                    ConditionExpression: "attribute_not_exists(PK)",
+                  },
+                },
+              ]
+            : []),
         ],
       }),
     );
@@ -182,36 +170,10 @@ const persistTermsAndBroadcast = async (
     executorId: updatedBy,
   });
 
-  let notifiedCount = 0;
-  if (notifyUsers) {
-    const userIds = await getAllRegisteredUserIds();
-    const chunkSize = 15;
-    for (let i = 0; i < userIds.length; i += chunkSize) {
-      const chunk = userIds.slice(i, i + chunkSize);
-      await Promise.all(
-        chunk.map(async (userId) => {
-          try {
-            await notificationService.create({
-              userId,
-              title: `Actualización de Términos (v${version}) 📜`,
-              message: summary,
-              type: "TERMS_UPDATE",
-              url: "/terms",
-              extra: { version, effectiveDate },
-            });
-            notifiedCount++;
-          } catch (notifErr: unknown) {
-            log.warn("Error al notificar al usuario", {
-              userId,
-              error: notifErr instanceof Error ? notifErr.message : String(notifErr),
-            });
-          }
-        }),
-      );
-    }
-  }
-
-  return { version, effectiveDate, notifiedCount };
+  // Notifications are fanned out asynchronously by the terms-sync worker
+  // (triggered by the DynamoDB stream INSERT + scheduled retry), so the HTTP
+  // request never blocks on the full user directory.
+  return { version, effectiveDate, notifiedCount: 0, queued: notifyUsers };
 };
 
 export const publishAndBroadcastTerms = async (params: PublishTermsParams) => {
@@ -235,6 +197,7 @@ export const syncPublishedTerms = async (): Promise<{
   alreadyUpToDate: boolean;
   version: string;
   notifiedCount: number;
+  queued: boolean;
 }> => {
   const currentRes = await docClient.send(
     new GetCommand({ TableName: tableName, Key: Keys.termsCurrent() }),
@@ -248,6 +211,7 @@ export const syncPublishedTerms = async (): Promise<{
       alreadyUpToDate: true,
       version: currentVersion,
       notifiedCount: 0,
+      queued: false,
     };
   }
 
@@ -271,6 +235,7 @@ export const syncPublishedTerms = async (): Promise<{
       alreadyUpToDate: true,
       version: currentVersion,
       notifiedCount: 0,
+      queued: false,
     };
   }
 
@@ -292,7 +257,281 @@ export const syncPublishedTerms = async (): Promise<{
     alreadyUpToDate: false,
     version: result.version,
     notifiedCount: result.notifiedCount,
+    queued: result.queued,
   };
+};
+
+export interface TermsBroadcastRunResult {
+  processedJobs: number;
+  notifiedCount: number;
+  pending: boolean;
+}
+
+const parseBroadcastCursor = (raw: unknown): Record<string, unknown> | undefined => {
+  if (typeof raw !== "string" || !raw.trim()) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const BROADCAST_LEASE_MS = 90_000;
+const BROADCAST_PAGE_SIZE = 50;
+const NOTIFICATION_CHUNK_SIZE = 15;
+
+const isConditionalFailure = (error: unknown): boolean =>
+  error instanceof Error && error.name === "ConditionalCheckFailedException";
+
+const claimBroadcastJob = async (version: string, ownerId: string): Promise<boolean> => {
+  const now = Date.now();
+  try {
+    await docClient.send(
+      new UpdateCommand({
+        TableName: tableName,
+        Key: Keys.termsBroadcast(version),
+        UpdateExpression:
+          "SET #status = :processing, #leaseOwner = :owner, #leaseUntil = :lease, updatedAt = :u",
+        ConditionExpression:
+          "#status = :pending OR (#status = :processing AND (attribute_not_exists(#leaseUntil) OR #leaseUntil < :now))",
+        ExpressionAttributeNames: {
+          "#status": "status",
+          "#leaseOwner": "leaseOwner",
+          "#leaseUntil": "leaseUntil",
+        },
+        ExpressionAttributeValues: {
+          ":processing": "PROCESSING",
+          ":pending": "PENDING",
+          ":owner": ownerId,
+          ":lease": now + BROADCAST_LEASE_MS,
+          ":now": now,
+          ":u": nowIso(),
+        },
+      }),
+    );
+    return true;
+  } catch (error: unknown) {
+    if (isConditionalFailure(error)) return false;
+    throw error;
+  }
+};
+
+const updateBroadcastJob = async (
+  version: string,
+  ownerId: string,
+  status: "PROCESSING" | "COMPLETED",
+  notifiedCount: number,
+  cursor: Record<string, unknown> | undefined,
+): Promise<boolean> => {
+  const names: Record<string, string> = {
+    "#status": "status",
+    "#cursor": "cursor",
+    "#leaseOwner": "leaseOwner",
+    "#leaseUntil": "leaseUntil",
+  };
+  const values: Record<string, unknown> = {
+    ":status": status,
+    ":count": notifiedCount,
+    ":u": nowIso(),
+    ":owner": ownerId,
+    ":processing": "PROCESSING",
+  };
+  let expression = "SET #status = :status, notifiedCount = :count, updatedAt = :u";
+  if (status === "PROCESSING") {
+    expression += ", #leaseUntil = :lease";
+    values[":lease"] = Date.now() + BROADCAST_LEASE_MS;
+    if (cursor) {
+      expression += ", #cursor = :cursor";
+      values[":cursor"] = JSON.stringify(cursor);
+    } else {
+      expression += " REMOVE #cursor";
+    }
+  } else {
+    expression +=
+      ", completedAt = :completedAt REMOVE #cursor, #leaseOwner, #leaseUntil";
+    values[":completedAt"] = nowIso();
+  }
+  try {
+    await docClient.send(
+      new UpdateCommand({
+        TableName: tableName,
+        Key: Keys.termsBroadcast(version),
+        UpdateExpression: expression,
+        ConditionExpression: "#leaseOwner = :owner AND #status = :processing",
+        ExpressionAttributeNames: names,
+        ExpressionAttributeValues: values,
+      }),
+    );
+    return true;
+  } catch (error: unknown) {
+    if (isConditionalFailure(error)) return false;
+    throw error;
+  }
+};
+
+const processBroadcastJob = async (
+  job: Record<string, unknown>,
+  deadline: number,
+): Promise<{ processed: boolean; notified: number; pending: boolean }> => {
+  const version = str(job.version);
+  if (!version) return { processed: false, notified: 0, pending: false };
+  const ownerId = newId();
+  const claimed = await claimBroadcastJob(version, ownerId);
+  if (!claimed) return { processed: false, notified: 0, pending: false };
+
+  const freshRes = await docClient.send(
+    new GetCommand({ TableName: tableName, Key: Keys.termsBroadcast(version) }),
+  );
+  const current = (freshRes.Item ?? null) as Record<string, unknown> | null;
+  if (!current) return { processed: true, notified: 0, pending: false };
+
+  const summary = str(current.summary);
+  const effectiveDate = str(current.effectiveDate);
+  let notifiedCount = typeof current.notifiedCount === "number" ? current.notifiedCount : 0;
+  let cursor = parseBroadcastCursor(current.cursor);
+  let added = 0;
+
+  while (true) {
+    if (Date.now() >= deadline) {
+      const saved = await updateBroadcastJob(
+        version,
+        ownerId,
+        "PROCESSING",
+        notifiedCount,
+        cursor,
+      );
+      return { processed: true, notified: added, pending: saved };
+    }
+    const profileRes = await docClient.send(
+      new QueryCommand({
+        TableName: tableName,
+        IndexName: "GSI1",
+        KeyConditionExpression: "GSI1PK = :pk",
+        ExpressionAttributeValues: { ":pk": Prefix.PROFILE_INDEX },
+        ProjectionExpression: "PK",
+        Limit: BROADCAST_PAGE_SIZE,
+        ...(cursor ? { ExclusiveStartKey: cursor } : {}),
+      }),
+    );
+    const userIds = Array.from(
+      new Set(
+        ((profileRes.Items ?? []) as Array<Record<string, unknown>>)
+          .map((entry) => str(entry.PK).replace(/^USER#/, ""))
+          .filter(Boolean),
+      ),
+    );
+    for (let i = 0; i < userIds.length; i += NOTIFICATION_CHUNK_SIZE) {
+      const chunk = userIds.slice(i, i + NOTIFICATION_CHUNK_SIZE);
+      const results = await Promise.all(
+        chunk.map(async (userId) => {
+          try {
+            const id = await notificationService.create({
+              userId,
+              title: `Actualización de Términos (v${version}) 📜`,
+              message: summary,
+              type: "TERMS_UPDATE",
+              url: "/terms",
+              extra: { version, effectiveDate },
+            });
+            return Boolean(id);
+          } catch (notifErr: unknown) {
+            log.warn("Error al notificar al usuario", {
+              userId,
+              error: notifErr instanceof Error ? notifErr.message : String(notifErr),
+            });
+            return false;
+          }
+        }),
+      );
+      const successCount = results.filter(Boolean).length;
+      added += successCount;
+      notifiedCount += successCount;
+    }
+    cursor = profileRes.LastEvaluatedKey as Record<string, unknown> | undefined;
+    if (!cursor) {
+      const saved = await updateBroadcastJob(
+        version,
+        ownerId,
+        "COMPLETED",
+        notifiedCount,
+        undefined,
+      );
+      return { processed: true, notified: added, pending: !saved };
+    }
+    const saved = await updateBroadcastJob(
+      version,
+      ownerId,
+      "PROCESSING",
+      notifiedCount,
+      cursor,
+    );
+    if (!saved) {
+      log.warn("Lost terms broadcast lease while processing", { version });
+      return { processed: true, notified: added, pending: true };
+    }
+  }
+};
+
+/**
+ * Processes pending terms broadcast jobs in bounded batches. Triggered by the
+ * DynamoDB stream INSERT of a broadcast job and by a scheduled EventBridge rule
+ * that resumes jobs left in PROCESSING when the Lambda time budget is reached.
+ * Jobs are claimed with a lease so concurrent triggers never double-send.
+ */
+export const processPendingTermsBroadcasts = async (options: {
+  timeBudgetMs?: number;
+} = {}): Promise<TermsBroadcastRunResult> => {
+  const deadline = Date.now() + (options.timeBudgetMs ?? 45000);
+  let processedJobs = 0;
+  let notifiedCount = 0;
+  let pending = false;
+
+  try {
+    const jobs: Array<Record<string, unknown>> = [];
+    let exclusiveStartKey: Record<string, unknown> | undefined;
+    let pages = 0;
+    do {
+      if (pages >= 10) break;
+      pages += 1;
+      const res = await docClient.send(
+        new QueryCommand({
+          TableName: tableName,
+          IndexName: "GSI1",
+          KeyConditionExpression: "GSI1PK = :pk",
+          ExpressionAttributeValues: { ":pk": Prefix.TERMS_BROADCASTS_INDEX },
+          ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
+        }),
+      );
+      if (res.Items?.length) jobs.push(...(res.Items as Array<Record<string, unknown>>));
+      exclusiveStartKey = res.LastEvaluatedKey as Record<string, unknown> | undefined;
+    } while (exclusiveStartKey);
+
+    const pendingJobs = jobs.filter((job) => {
+      const status = str(job.status).toUpperCase();
+      return status === "PENDING" || status === "PROCESSING";
+    });
+
+    for (const job of pendingJobs) {
+      if (Date.now() >= deadline) {
+        pending = true;
+        break;
+      }
+      const result = await processBroadcastJob(job, deadline);
+      if (result.processed) processedJobs += 1;
+      notifiedCount += result.notified;
+      if (result.pending) pending = true;
+    }
+  } catch (error: unknown) {
+    log.error("Error processing pending terms broadcasts", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    pending = true;
+  }
+
+  return { processedJobs, notifiedCount, pending };
 };
 
 export async function getStoredTerms(): Promise<Record<string, unknown> | null> {

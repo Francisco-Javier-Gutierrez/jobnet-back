@@ -26,6 +26,9 @@ vi.mock("@aws-sdk/lib-dynamodb", () => ({
   TransactWriteCommand: class {
     constructor(public params: any) {}
   },
+  UpdateCommand: class {
+    constructor(public params: any) {}
+  },
 }));
 
 vi.mock("../../utils/webPushService", () => ({
@@ -42,6 +45,7 @@ import {
   getTermsHistory,
   updateTermsAndBroadcast,
   syncPublishedTerms,
+  processPendingTermsBroadcasts,
   compareSemver,
   DEFAULT_TERMS,
 } from "./terms";
@@ -154,13 +158,10 @@ describe("Admin Terms & Conditions Handler", () => {
       expect(res.statusCode).toBe(400);
     });
 
-    it("should update terms and broadcast in-app + web push notifications", async () => {
+    it("should update terms and enqueue the asynchronous notification broadcast", async () => {
       mockDynamoSend.mockResolvedValueOnce({ Item: null }); // Get CURRENT
-      mockDynamoSend.mockResolvedValueOnce({}); // TransactWrite CURRENT + VERSION
-      mockDynamoSend.mockResolvedValueOnce({ Items: [{ PK: "USER#user-3" }] }); // Query GSI1 PROFILE
+      mockDynamoSend.mockResolvedValueOnce({}); // TransactWrite CURRENT + VERSION + BROADCAST
       mockSaveAuditLog.mockResolvedValueOnce({});
-      mockGetAllPushSubscribers.mockResolvedValueOnce([{ userId: "user-1" }, { userId: "user-2" }]);
-      mockCreateUserNotification.mockResolvedValue("notif-1");
 
       const event = {
         headers: { "x-user-role": "ADMIN", "x-user-id": "admin-1" },
@@ -179,9 +180,19 @@ describe("Admin Terms & Conditions Handler", () => {
       const body = JSON.parse(res.body);
       expect(body.success).toBe(true);
       expect(body.version).toBe("1.2.0");
-      expect(body.notifiedCount).toBe(3);
+      expect(body.notifiedCount).toBe(0);
+      expect(body.queued).toBe(true);
 
-      expect(mockCreateUserNotification).toHaveBeenCalledTimes(3);
+      const transaction = mockDynamoSend.mock.calls[1][0].params;
+      expect(transaction.TransactItems).toHaveLength(3);
+      expect(transaction.TransactItems[2].Put.Item).toEqual(
+        expect.objectContaining({
+          PK: "TERMS_BROADCAST#1.2.0",
+          status: "PENDING",
+          version: "1.2.0",
+        }),
+      );
+      expect(mockCreateUserNotification).not.toHaveBeenCalled();
       expect(mockSaveAuditLog).toHaveBeenCalledWith(
         expect.objectContaining({
           action: "ACTUALIZACION_TERMINOS_Y_CONDICIONES",
@@ -209,6 +220,8 @@ describe("Admin Terms & Conditions Handler", () => {
 
       const body = JSON.parse(res.body);
       expect(body.notifiedCount).toBe(0);
+      expect(body.queued).toBe(false);
+      expect(mockDynamoSend.mock.calls[1][0].params.TransactItems).toHaveLength(2);
       expect(mockCreateUserNotification).not.toHaveBeenCalled();
     });
 
@@ -267,38 +280,123 @@ describe("Admin Terms & Conditions Handler", () => {
         alreadyUpToDate: true,
         version: DEFAULT_TERMS.version,
         notifiedCount: 0,
+        queued: false,
       });
       expect(mockCreateUserNotification).not.toHaveBeenCalled();
     });
 
-    it("should auto-publish and notify all registered profiles + push subscribers when newer", async () => {
+    it("should auto-publish and enqueue the asynchronous broadcast when newer", async () => {
       mockDynamoSend
         .mockResolvedValueOnce({
           Item: { PK: "CONFIG#TERMS", SK: "CURRENT", version: "1.0.0" },
         })
         .mockResolvedValueOnce({ Items: [{ version: "1.0.0" }] }) // VERSION history check
-        .mockResolvedValueOnce({}) // TransactWrite CURRENT + VERSION
-        .mockResolvedValueOnce({
-          Items: [{ PK: "USER#cand-1" }, { PK: "USER#org-1" }],
-        }); // Query GSI1 PROFILE
+        .mockResolvedValueOnce({}); // TransactWrite CURRENT + VERSION + BROADCAST
       mockSaveAuditLog.mockResolvedValueOnce({});
-      mockGetAllPushSubscribers.mockResolvedValueOnce([{ userId: "cand-1" }, { userId: "cand-2" }]);
-      mockCreateUserNotification.mockResolvedValue("notif-auto");
 
       const res = await syncPublishedTerms();
       expect(res).toEqual({
         synced: true,
         alreadyUpToDate: false,
         version: DEFAULT_TERMS.version,
-        notifiedCount: 3,
+        notifiedCount: 0,
+        queued: true,
       });
-      expect(mockCreateUserNotification).toHaveBeenCalledTimes(3);
+      expect(mockCreateUserNotification).not.toHaveBeenCalled();
       expect(mockSaveAuditLog).toHaveBeenCalledWith(
         expect.objectContaining({
           executorId: "SYSTEM_AUTO_DEPLOY",
           action: "ACTUALIZACION_TERMINOS_Y_CONDICIONES",
         }),
       );
+    });
+  });
+
+  describe("processPendingTermsBroadcasts", () => {
+    const pendingJob = {
+      PK: "TERMS_BROADCAST#1.2.0",
+      SK: "METADATA",
+      version: "1.2.0",
+      summary: "Nueva versión",
+      effectiveDate: "2026-12-01",
+      status: "PENDING",
+      notifiedCount: 0,
+    };
+
+    it("claims a pending job, notifies all profile users and marks it completed", async () => {
+      mockDynamoSend
+        .mockResolvedValueOnce({ Items: [pendingJob] }) // GSI1 jobs
+        .mockResolvedValueOnce({}) // claim Update
+        .mockResolvedValueOnce({
+          Item: { ...pendingJob, status: "PROCESSING" },
+        }) // fresh job Get
+        .mockResolvedValueOnce({ Items: [{ PK: "USER#u-1" }, { PK: "USER#u-2" }] }) // profiles page
+        .mockResolvedValueOnce({}); // complete Update
+      mockCreateUserNotification.mockResolvedValue("notif-1");
+
+      const result = await processPendingTermsBroadcasts();
+
+      expect(result).toEqual({ processedJobs: 1, notifiedCount: 2, pending: false });
+      expect(mockCreateUserNotification).toHaveBeenCalledTimes(2);
+      expect(mockCreateUserNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: "u-1",
+          type: "TERMS_UPDATE",
+          extra: { version: "1.2.0", effectiveDate: "2026-12-01" },
+        }),
+      );
+      const completion = mockDynamoSend.mock.calls[4][0].params;
+      expect(completion.UpdateExpression).toContain("#status = :status");
+      expect(completion.ExpressionAttributeValues[":status"]).toBe("COMPLETED");
+      expect(completion.ExpressionAttributeValues[":count"]).toBe(2);
+    });
+
+    it("persists the cursor between pages and resumes from it", async () => {
+      const cursor = { PK: "USER#u-1", SK: "PROFILE", GSI1PK: "PROFILE", GSI1SK: "u-1" };
+      mockDynamoSend
+        .mockResolvedValueOnce({ Items: [pendingJob] })
+        .mockResolvedValueOnce({}) // claim
+        .mockResolvedValueOnce({ Item: { ...pendingJob, status: "PROCESSING" } }) // fresh Get
+        .mockResolvedValueOnce({ Items: [{ PK: "USER#u-1" }], LastEvaluatedKey: cursor })
+        .mockResolvedValueOnce({}) // save cursor
+        .mockResolvedValueOnce({ Items: [{ PK: "USER#u-2" }] })
+        .mockResolvedValueOnce({}); // complete
+      mockCreateUserNotification.mockResolvedValue("notif-1");
+
+      const result = await processPendingTermsBroadcasts();
+
+      expect(result).toEqual({ processedJobs: 1, notifiedCount: 2, pending: false });
+      const cursorUpdate = mockDynamoSend.mock.calls[4][0].params;
+      expect(cursorUpdate.ExpressionAttributeValues[":cursor"]).toBe(JSON.stringify(cursor));
+      const secondPageQuery = mockDynamoSend.mock.calls[5][0].params;
+      expect(secondPageQuery.ExclusiveStartKey).toEqual(cursor);
+    });
+
+    it("skips a job whose lease is held by another worker", async () => {
+      const conditionalError = Object.assign(new Error("conditional"), {
+        name: "ConditionalCheckFailedException",
+      });
+      mockDynamoSend
+        .mockResolvedValueOnce({ Items: [pendingJob] })
+        .mockRejectedValueOnce(conditionalError);
+
+      const result = await processPendingTermsBroadcasts();
+
+      expect(result).toEqual({ processedJobs: 0, notifiedCount: 0, pending: false });
+      expect(mockCreateUserNotification).not.toHaveBeenCalled();
+    });
+
+    it("ignores completed jobs and reports pending work when the time budget is exhausted", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Items: [{ ...pendingJob, status: "COMPLETED" }],
+      });
+      const completed = await processPendingTermsBroadcasts();
+      expect(completed).toEqual({ processedJobs: 0, notifiedCount: 0, pending: false });
+
+      mockDynamoSend.mockResolvedValueOnce({ Items: [pendingJob] });
+      const exhausted = await processPendingTermsBroadcasts({ timeBudgetMs: 0 });
+      expect(exhausted).toEqual({ processedJobs: 0, notifiedCount: 0, pending: true });
+      expect(mockCreateUserNotification).not.toHaveBeenCalled();
     });
   });
 });
