@@ -66,6 +66,9 @@ describe("push notifications", () => {
     mockDynamoSend.mockResolvedValue({});
     mockWebPushSend.mockReset();
     mockWebPushSend.mockResolvedValue({});
+    process.env.VAPID_SUBJECT = "mailto:test@example.com";
+    process.env.VAPID_PUBLIC_KEY = "test-public-key";
+    process.env.VAPID_PRIVATE_KEY = "test-private-key";
   });
 
   describe("savePushSubscription handler", () => {

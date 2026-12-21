@@ -34,6 +34,16 @@ export const getAppealMessages: APIGatewayProxyHandler = async (event) => {
       error: "Unauthorized: Token requerido para consultar apelación",
     });
   }
+  if (!isTestMode && !auth.isAdmin && !auth.isModerator) {
+    const canAccess = await chatService
+      .canAccessAppealThread(appealId, auth.userId)
+      .catch(() => false);
+    if (!canAccess) {
+      return jsonResponse(403, {
+        error: "Forbidden: No autorizado para consultar este canal de apelación",
+      });
+    }
+  }
 
   try {
     const messages = await chatService.listAppealMessages(appealId);
@@ -77,8 +87,9 @@ export const sendAppealMessageHttp: APIGatewayProxyHandler = async (event) => {
         ? str(body.senderId) || event.requestContext?.authorizer?.principalId || "MODERATOR"
         : "");
 
+    const isPrivileged = auth.isAdmin || auth.isModerator || legacyFallback;
     const isCompany = senderId === companyId;
-    if (!isCompany && !auth.isModerator && !legacyFallback) {
+    if (!isCompany && !isPrivileged) {
       return jsonResponse(403, {
         error: "Forbidden: No autorizado para enviar mensajes en este canal de apelación",
       });
@@ -92,6 +103,7 @@ export const sendAppealMessageHttp: APIGatewayProxyHandler = async (event) => {
       appealId,
       companyId,
       senderId,
+      isModerator: isPrivileged,
       text,
       attachmentUrl: attachmentUrl || undefined,
       attachmentType: body.attachmentType,
@@ -103,6 +115,9 @@ export const sendAppealMessageHttp: APIGatewayProxyHandler = async (event) => {
     });
 
     if (result.outcome === "closed") {
+      return jsonResponse(403, { error: result.error });
+    }
+    if (result.outcome === "forbidden") {
       return jsonResponse(403, { error: result.error });
     }
     if (result.outcome === "duplicate") {

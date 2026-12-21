@@ -251,8 +251,20 @@ export const getJobById: APIGatewayProxyHandler = async (event) => {
       return jsonResponse(400, { error: "Missing path parameter 'id'" });
     }
 
-    const candidateId =
+    const requestedCandidateId =
       event.queryStringParameters?.candidateId || event.queryStringParameters?.userId;
+    const auth = await extractAuthContext(event);
+    const legacyTestBypass = isLegacyHeaderlessTestEvent(event);
+    let candidateId: string | undefined;
+    if (legacyTestBypass) {
+      candidateId = requestedCandidateId;
+    } else if (auth.isAuthenticated && auth.userId) {
+      if (!requestedCandidateId || requestedCandidateId === auth.userId) {
+        candidateId = auth.userId;
+      } else if (auth.isAdmin || auth.isModerator) {
+        candidateId = requestedCandidateId;
+      }
+    }
 
     const result = await docClient.send(
       new QueryCommand({

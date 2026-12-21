@@ -107,7 +107,10 @@ describe("ws messaging engine", () => {
       }); // Duplicate check
 
       const event = {
-        requestContext: { connectionId: "conn-1" },
+        requestContext: {
+          connectionId: "conn-1",
+          authorizer: { principalId: "comp-1", role: "USER" },
+        },
         body: JSON.stringify({
           appealId: "app-1",
           appealCompanyId: "comp-1",
@@ -141,7 +144,7 @@ describe("ws messaging engine", () => {
       const event = {
         requestContext: {
           connectionId: "conn-sender",
-          authorizer: { principalId: "sender-1" },
+          authorizer: { principalId: "comp-1", role: "USER" },
         },
         body: JSON.stringify({
           appealId: "app-1",
@@ -176,7 +179,7 @@ describe("ws messaging engine", () => {
       const event = {
         requestContext: {
           connectionId: "conn-sender",
-          authorizer: { principalId: "sender-1" },
+          authorizer: { principalId: "comp-1", role: "USER" },
         },
         body: JSON.stringify({
           appealId: "app-1",

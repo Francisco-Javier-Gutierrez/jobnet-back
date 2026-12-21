@@ -250,6 +250,9 @@ export class InteractionService {
 
   async deleteComment(input: DeleteCommentInput): Promise<DeleteCommentOutcome> {
     const pk = targetPk(input.targetType, input.targetId);
+    if (!input.commentId.startsWith(COMMENT_SK_PREFIX) && !input.legacyBypass) {
+      return { kind: "not_found" };
+    }
     const postItems = await this.client.send(
       new QueryCommand({
         TableName: this.tableName,
@@ -265,8 +268,7 @@ export class InteractionService {
     if (
       !input.legacyBypass &&
       !input.privileged &&
-      commentAuthor &&
-      commentAuthor !== input.callerId
+      (!commentAuthor || commentAuthor !== input.callerId)
     ) {
       return { kind: "forbidden" };
     }

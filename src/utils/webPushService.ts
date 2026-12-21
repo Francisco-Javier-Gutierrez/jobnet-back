@@ -48,28 +48,20 @@ export function configureWebPush(): {
   return { subject, publicKey, privateKey };
 }
 
-const isWebPushConfigured = (): boolean => {
-  const hasKeys = Boolean(
+const isWebPushConfigured = (): boolean =>
+  Boolean(
     process.env.VAPID_SUBJECT?.trim() &&
     process.env.VAPID_PUBLIC_KEY?.trim() &&
     process.env.VAPID_PRIVATE_KEY?.trim(),
   );
-  // In tests/offline the web-push module is mocked or a provider is not available;
-  // unit tests exercise the delivery flow without real VAPID credentials.
-  const isTestOrOffline =
-    process.env.NODE_ENV === "test" ||
-    process.env.VITEST === "true" ||
-    process.env.IS_OFFLINE === "true";
-  return hasKeys || isTestOrOffline;
-};
 
 let vapidConfigured = false;
 const ensureWebPushConfigured = (): boolean => {
   if (!isWebPushConfigured()) return false;
   if (!vapidConfigured) {
-    vapidConfigured = configureWebPush() !== null || process.env.NODE_ENV === "test";
+    vapidConfigured = configureWebPush() !== null;
   }
-  return true;
+  return vapidConfigured;
 };
 
 export function hashEndpoint(endpoint: string): string {

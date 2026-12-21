@@ -142,6 +142,21 @@ describe("InteractionService (generic POST/VACANCY interactions)", () => {
     });
     expect(fake.get("VACANCY#job-1", "METADATA")?.commentsCount).toBe(2);
 
+    const missingAuthor = await service.createComment({
+      targetType: InteractionTargetType.VACANCY,
+      targetId: "job-1",
+      author: "Legacy",
+      authorUuid: "",
+      content: "Sin autor",
+    });
+    const missingAuthorDelete = await service.deleteComment({
+      targetType: InteractionTargetType.VACANCY,
+      targetId: "job-1",
+      commentId: missingAuthor.id,
+      callerId: "owner-1",
+    });
+    expect(missingAuthorDelete).toEqual({ kind: "forbidden" });
+
     const missing = await service.deleteComment({
       targetType: InteractionTargetType.VACANCY,
       targetId: "job-1",
