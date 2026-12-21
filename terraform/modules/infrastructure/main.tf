@@ -238,11 +238,21 @@ resource "aws_s3_bucket_policy" "uploads_policy" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid       = "PublicRead"
+        Sid       = "PublicReadPublicPrefixesOnly"
         Effect    = "Allow"
         Principal = "*"
         Action    = "s3:GetObject"
-        Resource  = "${aws_s3_bucket.uploads.arn}/*"
+        # Only non-sensitive media folders are publicly readable. Private
+        # folders (resumes, documents, corporate_docs, verifications, chat,
+        # appeal, support) remain inaccessible anonymously; viewers must obtain
+        # short-lived signed URLs through GET /view-url.
+        Resource = [
+          "${aws_s3_bucket.uploads.arn}/uploads/avatars/*",
+          "${aws_s3_bucket.uploads.arn}/uploads/logos/*",
+          "${aws_s3_bucket.uploads.arn}/uploads/posts/*",
+          "${aws_s3_bucket.uploads.arn}/uploads/jobs/*",
+          "${aws_s3_bucket.uploads.arn}/uploads/general/*",
+        ]
       }
     ]
   })
