@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { extractAuthContext, getVerifier, isHeaderAuthAllowed, normalizeRole } from "./authHelper";
+import {
+  extractAuthContext,
+  getVerifier,
+  isHeaderAuthAllowed,
+  isLegacyHeaderlessTestEvent,
+  normalizeRole,
+} from "./authHelper";
 
 describe("authHelper utility", () => {
   const originalEnv = process.env;
@@ -106,6 +112,50 @@ describe("authHelper utility", () => {
       process.env.VITEST = "true";
       process.env.NODE_ENV = "test";
     }
+  });
+
+  it("should ignore header auth and legacy bypasses when Vitest marker is absent", async () => {
+    process.env.NODE_ENV = "test";
+    process.env.VITEST = "false";
+    process.env.IS_OFFLINE = "false";
+    try {
+      expect(isHeaderAuthAllowed()).toBe(false);
+      expect(isLegacyHeaderlessTestEvent({})).toBe(false);
+      const res = await extractAuthContext({
+        headers: { "x-user-id": "attacker", "x-user-role": "ADMIN" },
+      });
+      expect(res.isAuthenticated).toBe(false);
+      expect(res.isAdmin).toBe(false);
+    } finally {
+      process.env.VITEST = "true";
+      process.env.NODE_ENV = "test";
+    }
+  });
+
+  it("should block legacy headerless bypass in production even with IS_OFFLINE=true", async () => {
+    process.env.NODE_ENV = "production";
+    process.env.IS_OFFLINE = "true";
+    process.env.VITEST = "true";
+    try {
+      expect(isHeaderAuthAllowed()).toBe(false);
+      expect(isLegacyHeaderlessTestEvent({})).toBe(false);
+      const res = await extractAuthContext({
+        headers: { "x-user-id": "attacker", "x-user-role": "ADMIN" },
+      });
+      expect(res.isAuthenticated).toBe(false);
+      expect(res.isAdmin).toBe(false);
+    } finally {
+      process.env.IS_OFFLINE = "false";
+      process.env.NODE_ENV = "test";
+    }
+  });
+
+  it("should only allow legacy headerless events under the Vitest test runtime", () => {
+    process.env.NODE_ENV = "test";
+    process.env.IS_OFFLINE = "false";
+    process.env.VITEST = "true";
+    expect(isLegacyHeaderlessTestEvent({})).toBe(true);
+    expect(isLegacyHeaderlessTestEvent({ headers: {} })).toBe(false);
   });
 
   it("should grant admin only on exact ADMIN group (not substring matches)", async () => {

@@ -216,7 +216,9 @@ describe("chat HTTP handlers", () => {
 
     it("should ignore body.senderId and reject unauthenticated callers in production (401)", async () => {
       const prev = process.env.NODE_ENV;
+      const prevOffline = process.env.IS_OFFLINE;
       process.env.NODE_ENV = "production";
+      process.env.IS_OFFLINE = "true";
       try {
         const res = await sendChatMessageHttp(
           {
@@ -230,6 +232,7 @@ describe("chat HTTP handlers", () => {
         expect(mockDynamoSend).not.toHaveBeenCalled();
       } finally {
         process.env.NODE_ENV = prev;
+        process.env.IS_OFFLINE = prevOffline;
       }
     });
   });

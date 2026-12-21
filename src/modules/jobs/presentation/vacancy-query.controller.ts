@@ -1,7 +1,7 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
 import { serverErrorResponse } from "../../../shared/http";
 import { QueryCommand } from "@aws-sdk/lib-dynamodb";
-import { getEnv } from "../../../config/env";
+import { getEnv, isTestRuntime } from "../../../config/env";
 import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
 import { Keys, Prefix } from "../../../shared/db/keys";
 import { jsonResponse } from "../../../shared/http";
@@ -54,7 +54,7 @@ export const getJobs: APIGatewayProxyHandler = async (event) => {
 
     // 1. Fetch all company profiles to check status (cached in warm production containers)
     let suspendedCompanies = new Set<string>();
-    const isTest = env.isTest;
+    const isTest = isTestRuntime();
 
     if (
       !isTest &&

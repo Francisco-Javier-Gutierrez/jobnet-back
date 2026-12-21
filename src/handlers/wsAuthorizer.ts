@@ -1,3 +1,4 @@
+import { isTestRuntime } from "../config/env";
 import { createTokenVerifier, normalizeRole, resolveRoleFlags, Role } from "../shared/auth";
 import type { JwtPayload, TokenVerifier } from "../shared/auth";
 
@@ -11,18 +12,25 @@ import type { JwtPayload, TokenVerifier } from "../shared/auth";
 let cachedVerifier: TokenVerifier | null = null;
 let cachedPoolId: string | null = null;
 
+const isProduction = (): boolean => process.env.NODE_ENV === "production";
+
+const isExplicitLocalMode = (): boolean =>
+  !isProduction() &&
+  (process.env.IS_OFFLINE === "true" || process.env.COGNITO_USER_POOL_ID === "us-east-1_local");
+
 export const getVerifier = (): TokenVerifier | null => {
   const userPoolId = process.env.COGNITO_USER_POOL_ID?.trim();
-  const isLocal = process.env.IS_OFFLINE === "true" || userPoolId === "us-east-1_local";
+  const isLocalPool = userPoolId === "us-east-1_local";
+  const isLocal = isExplicitLocalMode() || !userPoolId;
 
-  if (isLocal || !userPoolId) {
+  if (isLocal || (isProduction() && isLocalPool)) {
     return null;
   }
 
   if (!cachedVerifier || cachedPoolId !== userPoolId) {
     const clientId = process.env.COGNITO_CLIENT_ID?.trim();
     if (!clientId) {
-      if (process.env.NODE_ENV === "test") {
+      if (isTestRuntime()) {
         cachedVerifier = createTokenVerifier({
           userPoolId,
           tokenUse: null,
@@ -93,10 +101,8 @@ export const handler = async (event: AuthorizerEvent) => {
   const verifier = getVerifier();
 
   if (!verifier) {
-    // Explicit local/offline mock authorization only.
-    const isExplicitLocal =
-      process.env.IS_OFFLINE === "true" || process.env.COGNITO_USER_POOL_ID === "us-east-1_local";
-    if (!isExplicitLocal || !token) {
+    // Explicit local/offline mock authorization only (never in production).
+    if (!isExplicitLocalMode() || !token) {
       return generatePolicy("user", "Deny", event.methodArn);
     }
 
