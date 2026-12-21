@@ -2,12 +2,17 @@ const { DynamoDBClient } = require("@aws-sdk/client-dynamodb");
 const { DynamoDBDocumentClient, ScanCommand, PutCommand } = require("@aws-sdk/lib-dynamodb");
 const { S3Client, ListObjectsV2Command, DeleteObjectCommand } = require("@aws-sdk/client-s3");
 
-const REGION = "us-east-1";
-const TABLE_NAME = "jobnet-jobs-prod";
-const BUCKET_NAME = "jobnet-uploads-prod";
+const REGION = process.env.AWS_REGION || "us-east-1";
+const TABLE_NAME = process.env.DYNAMODB_TABLE_NAME || "";
+const BUCKET_NAME = process.env.UPLOADS_BUCKET_NAME || "";
 
-// Initialize AWS Clients using the specific profile
-process.env.AWS_PROFILE = "terra-profile";
+if (!TABLE_NAME || !BUCKET_NAME || process.env.CONFIRM_CLEANUP !== "YES") {
+  console.error(
+    "Script destructivo: define DYNAMODB_TABLE_NAME, UPLOADS_BUCKET_NAME y CONFIRM_CLEANUP=YES explícitamente.",
+  );
+  process.exit(1);
+}
+
 const dynamoClient = new DynamoDBClient({ region: REGION });
 const docClient = DynamoDBDocumentClient.from(dynamoClient);
 const s3Client = new S3Client({ region: REGION });
