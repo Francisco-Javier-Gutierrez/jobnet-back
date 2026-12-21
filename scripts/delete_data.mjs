@@ -1,9 +1,15 @@
 import { DynamoDBClient, ScanCommand, BatchWriteItemCommand } from "@aws-sdk/client-dynamodb";
 
 const client = new DynamoDBClient({
-  region: "us-east-1",
+  region: process.env.AWS_REGION || "us-east-1",
 });
-const TABLE_NAME = "jobnet-jobs-prod";
+const TABLE_NAME = process.env.DYNAMODB_TABLE_NAME || "";
+if (!TABLE_NAME || process.env.CONFIRM_DELETE_DATA !== "YES") {
+  console.error(
+    "Script destructivo: define DYNAMODB_TABLE_NAME y CONFIRM_DELETE_DATA=YES explícitamente.",
+  );
+  process.exit(1);
+}
 
 async function run() {
   let lastEvaluatedKey = undefined;

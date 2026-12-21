@@ -1,11 +1,16 @@
 const { DynamoDBClient } = require("@aws-sdk/client-dynamodb");
 const { DynamoDBDocumentClient, ScanCommand, DeleteCommand } = require("@aws-sdk/lib-dynamodb");
 
-const REGION = "us-east-1";
-const TABLE_NAME = "jobnet-jobs-prod"; // Ajusta esto si tu tabla se llama distinto
+const REGION = process.env.AWS_REGION || "us-east-1";
+const TABLE_NAME = process.env.DYNAMODB_TABLE_NAME || "";
 
-// Setup client with profile
-process.env.AWS_PROFILE = "terra-profile";
+if (!TABLE_NAME || process.env.CONFIRM_TRUNCATE !== "YES") {
+  console.error(
+    "Script destructivo: define DYNAMODB_TABLE_NAME y CONFIRM_TRUNCATE=YES explícitamente.",
+  );
+  process.exit(1);
+}
+
 const dynamoClient = new DynamoDBClient({ region: REGION });
 const docClient = DynamoDBDocumentClient.from(dynamoClient);
 

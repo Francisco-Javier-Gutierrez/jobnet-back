@@ -5,7 +5,13 @@ const client = new DynamoDBClient({ region: "us-east-1" });
 const docClient = DynamoDBDocumentClient.from(client);
 
 async function clean() {
-  const table = "jobnet-jobs-prod";
+  const table = process.env.DYNAMODB_TABLE_NAME || "";
+  if (!table || process.env.CONFIRM_CLEAN_APPS !== "YES") {
+    console.error(
+      "Script destructivo: define DYNAMODB_TABLE_NAME y CONFIRM_CLEAN_APPS=YES explícitamente.",
+    );
+    process.exit(1);
+  }
   let lastEvaluatedKey = undefined;
 
   do {

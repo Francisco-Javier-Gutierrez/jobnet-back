@@ -5,7 +5,13 @@ const crypto = require("crypto");
 const client = new DynamoDBClient({ region: "us-east-1" });
 const docClient = DynamoDBDocumentClient.from(client);
 
-const TableName = "jobnet-jobs-prod";
+const TableName = process.env.DYNAMODB_TABLE_NAME || "";
+if (!TableName || process.env.CONFIRM_SEED !== "YES") {
+  console.error(
+    "Script de seed: define DYNAMODB_TABLE_NAME y CONFIRM_SEED=YES explícitamente.",
+  );
+  process.exit(1);
+}
 
 const jobTemplates = [
   {
