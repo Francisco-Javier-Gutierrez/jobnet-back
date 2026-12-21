@@ -10,6 +10,7 @@ import {
 } from "../../../utils/authHelper";
 import { InteractionTargetType } from "../domain/social";
 import { interactionService } from "../application/interaction.service";
+import { resolvePublicAuthorName } from "../application/author-identity";
 import type { ReactionKind } from "../application/interaction.service";
 
 interface InteractionBody {
@@ -55,6 +56,9 @@ const makeToggleJobReaction =
         userUuid,
         kind,
       );
+      if (!result) {
+        return jsonResponse(404, { error: "Vacante no encontrada" });
+      }
       return jsonResponse(200, {
         [responseKey]: result.active,
         id,
@@ -89,8 +93,11 @@ export const addCommentJob: APIGatewayProxyHandler = async (event) => {
     const body = parseRes.data;
     const { content, parentId } = body;
     const bodyAuthor = typeof body.author === "string" ? body.author : "";
-    const author = auth.isAuthenticated ? auth.email || bodyAuthor || "Usuario" : bodyAuthor;
     const authorUuid = auth.isAuthenticated && auth.userId ? auth.userId : body.userUuid;
+    const author =
+      auth.isAuthenticated && auth.userId
+        ? await resolvePublicAuthorName(auth.userId, auth.role)
+        : bodyAuthor || "Usuario";
 
     if (!content || typeof content !== "string" || !content.trim()) {
       return jsonResponse(400, { error: "Falta el contenido del comentario" });
@@ -127,6 +134,9 @@ export const addCommentJob: APIGatewayProxyHandler = async (event) => {
       content,
       parentId,
     });
+    if (!comment) {
+      return jsonResponse(404, { error: "Vacante no encontrada" });
+    }
     return jsonResponse(201, comment);
   } catch (error: unknown) {
     return jsonResponse(500, { error: errorMessage(error) });
@@ -182,8 +192,15 @@ export const shareJob: APIGatewayProxyHandler = async (event) => {
     if (!id) {
       return jsonResponse(400, { error: "Falta el parámetro 'id' de la vacante" });
     }
-    const { sharesCount } = await interactionService.shareTarget(InteractionTargetType.VACANCY, id);
-    return jsonResponse(200, { success: true, id, sharesCount });
+    const auth = await extractAuthContext(event);
+    if ((!auth.isAuthenticated || !auth.userId) && !isLegacyHeaderlessTestEvent(event)) {
+      return jsonResponse(401, { error: "No autorizado. Inicie sesión para compartir." });
+    }
+    const result = await interactionService.shareTarget(InteractionTargetType.VACANCY, id);
+    if (!result) {
+      return jsonResponse(404, { error: "Vacante no encontrada" });
+    }
+    return jsonResponse(200, { success: true, id, sharesCount: result.sharesCount });
   } catch (error: unknown) {
     return jsonResponse(500, { error: errorMessage(error) });
   }

@@ -58,7 +58,11 @@ describe("characterization: HTTP chat flow (1:1 job conversation)", () => {
     const fake = dynamoHolder.fake;
     fake.store.clear();
     fake.calls.length = 0;
-    fake.seed([buildVacancy({ id: "job-1", empresaUuid: "org-1" }), buildPost({ id: "unused" })]);
+    fake.seed([
+      buildVacancy({ id: "job-1", empresaUuid: "org-1" }),
+      { PK: "VACANCY#job-1", SK: "APP#cand-1", status: "ENVIADO" },
+      buildPost({ id: "unused" }),
+    ]);
   });
 
   afterEach(() => {

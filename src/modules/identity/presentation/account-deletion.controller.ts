@@ -12,6 +12,7 @@ import { getFreshEnv } from "../../../config/env";
 import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
 import { getS3Client } from "../../../infrastructure/aws/s3.client";
 import { extractIdFromPk, Keys, Prefix, WS_CONNECTION_SK_PREFIX } from "../../../shared/db/keys";
+import { validateStoredUploadKey } from "../../storage/application/upload-policy";
 import { jsonResponse, parseJsonBody } from "../../../shared/http";
 import { logger } from "../../../shared/logging";
 import { safeIdSchema } from "../../../shared/validation";
@@ -172,13 +173,17 @@ const deleteS3Keys = async (keys: string[]): Promise<number> => {
   for (let i = 0; i < keys.length; i += 1000) {
     const batch = keys.slice(i, i + 1000);
     try {
-      await s3Client.send(
+      const res = await s3Client.send(
         new DeleteObjectsCommand({
           Bucket: bucket,
           Delete: { Objects: batch.map((Key) => ({ Key })), Quiet: true },
         }),
       );
-      deletedCount += batch.length;
+      const failed = Array.isArray(res?.Errors) ? res.Errors.length : 0;
+      if (failed > 0) {
+        log.warn("S3 batch delete partial failures", { failed, total: batch.length });
+      }
+      deletedCount += Math.max(0, batch.length - failed);
     } catch (err: unknown) {
       log.error("S3 batch delete error", { error: errorMessageOf(err, String(err)) });
     }
@@ -303,8 +308,16 @@ const verifyNativeAccountPassword = async (
   const env = getFreshEnv();
   const userPoolId = env.cognitoUserPoolId;
   const clientId = env.cognitoClientId;
-  if (!userPoolId || !clientId || env.stage === "local") {
+  if (!userPoolId || env.stage === "local") {
     return { valid: true };
+  }
+  if (!clientId) {
+    return {
+      valid: false,
+      statusCode: 503,
+      error:
+        "No se puede validar la contraseña en este momento (configuración de autenticación incompleta).",
+    };
   }
 
   const nativeUsername = cognitoUsers.find(isNativeCognitoAccount)?.Username;
@@ -545,7 +558,6 @@ export const deleteAccount: APIGatewayProxyHandler = async (event) => {
       requiresPassword &&
       isOwner &&
       env.cognitoUserPoolId &&
-      env.cognitoClientId &&
       env.stage !== "local"
     ) {
       if (!suppliedPassword.trim()) {
@@ -566,8 +578,6 @@ export const deleteAccount: APIGatewayProxyHandler = async (event) => {
 
     const s3KeysToDelete = new Set<string>();
     if (profile) collectS3KeysFromValue(profile, s3KeysToDelete);
-
-    await deleteCognitoUsernames(usernames);
 
     const extraKeysToDelete: Array<{ PK: string; SK: string }> = [];
     const userPks = Array.from(
@@ -679,7 +689,18 @@ export const deleteAccount: APIGatewayProxyHandler = async (event) => {
 
     const prefixS3Keys = await listUserPrefixS3Keys(ownerIds);
     for (const key of prefixS3Keys) s3KeysToDelete.add(key);
-    const deletedS3ObjectsCount = await deleteS3Keys(Array.from(s3KeysToDelete));
+    // Only delete objects owned by this account: never trust arbitrary
+    // uploads/<folder>/<otherUser>/... URLs that may appear in profile data,
+    // posts, applications, or chat attachments.
+    const ownedS3Keys = Array.from(s3KeysToDelete).filter((key) => {
+      const validation = validateStoredUploadKey(key);
+      return validation.ok && ownerIdSet.has(validation.ownerId.toLowerCase());
+    });
+    const deletedS3ObjectsCount = await deleteS3Keys(ownedS3Keys);
+
+    // Delete the Cognito identity last so a transient failure before this point
+    // leaves the account able to retry the deletion.
+    await deleteCognitoUsernames(usernames);
 
     const recipientEmail =
       str(profile?.email) ||

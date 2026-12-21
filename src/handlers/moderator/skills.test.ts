@@ -177,6 +177,18 @@ describe("moderator skills handlers", () => {
       expect(response.statusCode).toBe(400);
     });
 
+    it("should return 400 if approve is not a boolean (prevents string coercion)", async () => {
+      const response = await resolveSkillSuggestion(
+        {
+          pathParameters: { id: "skill-1" },
+          body: JSON.stringify({ approve: "false" }),
+        } as any,
+        {} as any,
+        () => {},
+      );
+      expect(response.statusCode).toBe(400);
+    });
+
     it("should return 404 if suggestion is not found", async () => {
       mockDynamoSend.mockResolvedValueOnce({ Item: null }); // Skill check
       mockDynamoSend.mockResolvedValueOnce({ Item: null }); // Sector check

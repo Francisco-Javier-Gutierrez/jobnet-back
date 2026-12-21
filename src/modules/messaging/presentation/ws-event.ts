@@ -11,7 +11,7 @@ export interface WsEvent {
       role?: string;
       email?: string;
       scopes?: string;
-      lambda?: { principalId?: string };
+      lambda?: { principalId?: string; role?: string };
     } | null;
   };
 }

@@ -1,10 +1,13 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
+import { GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { z } from "zod";
 import { getEnv } from "../../../config/env";
+import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
 import { getS3Client } from "../../../infrastructure/aws/s3.client";
 import { getSesClient } from "../../../infrastructure/aws/ses.client";
+import { Keys } from "../../../shared/db/keys";
 import { fail, jsonResponse, ok, parseJsonBody } from "../../../shared/http";
 import { extractAuthContext } from "../../../utils/authHelper";
 import { sendStyledJobNetEmail } from "../../../utils/emailTemplate";
@@ -17,9 +20,46 @@ import {
 } from "../application/upload-policy";
 
 const env = getEnv();
+const docClient = getDocumentClient();
 
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : "Internal Server Error";
+const str = (value: unknown): string => (typeof value === "string" ? value : "");
+
+/**
+ * An organization may only access a candidate's resume when the candidate has
+ * applied to a vacancy owned by that organization.
+ */
+const organizationHasApplicantRelationship = async (
+  organizationId: string,
+  candidateId: string,
+): Promise<boolean> => {
+  try {
+    const apps = await docClient.send(
+      new QueryCommand({
+        TableName: env.dynamodbTable,
+        KeyConditionExpression: "PK = :pk AND begins_with(SK, :prefix)",
+        ExpressionAttributeValues: {
+          ":pk": Keys.user(candidateId).PK,
+          ":prefix": "APP#",
+        },
+        Limit: 50,
+      }),
+    );
+    for (const app of apps.Items ?? []) {
+      const jobId = str(app.SK).slice("APP#".length);
+      if (!jobId) continue;
+      const vacancy = await docClient.send(
+        new GetCommand({ TableName: env.dynamodbTable, Key: Keys.vacancy(jobId) }),
+      );
+      const ownerId = str(vacancy.Item?.empresaUuid) || str(vacancy.Item?.companyId);
+      if (ownerId && ownerId === organizationId) return true;
+    }
+  } catch {
+    // Fail closed on lookup errors.
+  }
+  return false;
+};
 
 const notificationEmailSchema = z.object({
   to: z.string().trim().email("Correo destinatario inválido."),
@@ -130,13 +170,18 @@ export const getViewPresignedUrl: APIGatewayProxyHandler = async (event) => {
     if (!keyValidation.ok) {
       return fail(403, "FORBIDDEN", "Acceso no autorizado a la clave solicitada.");
     }
-    const allowed = canReadStoredUpload(keyValidation.folder, keyValidation.ownerId, {
+    const allowedByPolicy = canReadStoredUpload(keyValidation.folder, keyValidation.ownerId, {
       userId: auth.userId,
       role: auth.role,
       isAdmin: auth.isAdmin,
       isModerator: auth.isModerator,
     });
-    if (!allowed) {
+    const allowedByRelationship =
+      !allowedByPolicy &&
+      keyValidation.folder === "resumes" &&
+      (auth.role || "").toUpperCase() === "ORGANIZACION" &&
+      (await organizationHasApplicantRelationship(auth.userId, keyValidation.ownerId));
+    if (!allowedByPolicy && !allowedByRelationship) {
       return fail(403, "FORBIDDEN", "Acceso no autorizado a la clave solicitada.");
     }
 

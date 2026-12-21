@@ -10,6 +10,7 @@ import {
 } from "../../../utils/authHelper";
 import { InteractionTargetType } from "../domain/social";
 import { interactionService } from "../application/interaction.service";
+import { resolvePublicAuthorName } from "../application/author-identity";
 import type { ReactionKind } from "../application/interaction.service";
 
 interface InteractionBody {
@@ -56,6 +57,9 @@ const makeTogglePostReaction =
         userUuid,
         kind,
       );
+      if (!result) {
+        return jsonResponse(404, { error: "Publicación no encontrada" });
+      }
       return jsonResponse(200, {
         [responseKey]: result.active,
         postId,
@@ -90,9 +94,12 @@ export const addCommentPost: APIGatewayProxyHandler = async (event) => {
     const body = parseRes.data;
     const { content, parentId } = body;
     const bodyAuthor = typeof body.author === "string" ? body.author : "";
-    const author = auth.isAuthenticated ? auth.email || bodyAuthor || "Usuario" : bodyAuthor;
     const commenterUuid =
       auth.isAuthenticated && auth.userId ? auth.userId : body.authorUuid || body.userUuid;
+    const author =
+      auth.isAuthenticated && auth.userId
+        ? await resolvePublicAuthorName(auth.userId, auth.role)
+        : bodyAuthor || "Usuario";
 
     if (!content || typeof content !== "string" || !content.trim()) {
       return jsonResponse(400, { error: "Falta el contenido del comentario" });
@@ -129,6 +136,9 @@ export const addCommentPost: APIGatewayProxyHandler = async (event) => {
       content,
       parentId,
     });
+    if (!comment) {
+      return jsonResponse(404, { error: "Publicación no encontrada" });
+    }
     return jsonResponse(201, comment);
   } catch (error: unknown) {
     return jsonResponse(500, { error: errorMessage(error) });

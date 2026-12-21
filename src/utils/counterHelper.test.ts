@@ -37,10 +37,13 @@ describe("counterHelper", () => {
   });
 
   it("should clamp counter to 0 when decrement condition fails", async () => {
+    const conditionalError = Object.assign(new Error("The conditional request failed"), {
+      name: "ConditionalCheckFailedException",
+    });
     const mockClient = {
       send: vi
         .fn()
-        .mockRejectedValueOnce(new Error("ConditionalCheckFailedException"))
+        .mockRejectedValueOnce(conditionalError)
         .mockResolvedValueOnce({
           Attributes: { commentsCount: 0 },
         }),

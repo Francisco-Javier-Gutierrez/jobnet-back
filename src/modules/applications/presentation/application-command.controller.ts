@@ -49,9 +49,14 @@ export const updateApplicationStatus: APIGatewayProxyHandler = async (event) => 
     const jobId = event.pathParameters?.jobId;
     const candidateId = event.pathParameters?.candidateId;
 
-    if (!jobId || !candidateId) {
+    if (
+      !jobId ||
+      !candidateId ||
+      !safeIdSchema.safeParse(jobId).success ||
+      !safeIdSchema.safeParse(candidateId).success
+    ) {
       return jsonResponse(400, {
-        error: "Missing path parameters 'jobId' and/or 'candidateId'",
+        error: "Missing or invalid path parameters 'jobId' and/or 'candidateId'",
       });
     }
 
@@ -66,6 +71,16 @@ export const updateApplicationStatus: APIGatewayProxyHandler = async (event) => 
       return jsonResponse(400, {
         error: `Invalid status. Allowed values: ${APPLICATION_STATUSES.join(", ")}`,
       });
+    }
+    if (motivoRechazo !== undefined) {
+      if (typeof motivoRechazo !== "string" || motivoRechazo.length > 1000) {
+        return jsonResponse(400, { error: "El motivo de rechazo no es válido." });
+      }
+    }
+    if (detallesEntrevista !== undefined) {
+      if (typeof detallesEntrevista !== "string" || detallesEntrevista.length > 2000) {
+        return jsonResponse(400, { error: "Los detalles de entrevista no son válidos." });
+      }
     }
 
     const primaryKey = Keys.legacyApplicationByJob(jobId, candidateId);
@@ -165,7 +180,7 @@ export const updateApplicationStatus: APIGatewayProxyHandler = async (event) => 
       notifMessage = `Tu postulación para "${jobTitle}" avanza a la etapa de contacto. Detalles: ${detailsStr}`;
 
       try {
-        const chatMsgId = `msg-${Date.now()}`;
+        const chatMsgId = newId();
         const companyId = str(job.empresaUuid) || str(job.companyId) || "ORGANIZACION";
         const initialChatText =
           detallesEntrevista && detallesEntrevista.trim()

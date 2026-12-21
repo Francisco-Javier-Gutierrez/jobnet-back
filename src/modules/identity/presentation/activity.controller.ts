@@ -22,8 +22,15 @@ const str = (value: unknown): string => (typeof value === "string" ? value : "")
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : "Internal Server Error";
 
-const parsePage = (value: string | undefined): number => (value ? parseInt(value, 10) : 1);
-const parseLimit = (value: string | undefined): number => (value ? parseInt(value, 10) : 20);
+const parsePage = (value: string | undefined): number => {
+  const parsed = value ? Number.parseInt(value, 10) : 1;
+  return Number.isFinite(parsed) && parsed >= 1 ? parsed : 1;
+};
+const parseLimit = (value: string | undefined): number => {
+  const parsed = value ? Number.parseInt(value, 10) : 20;
+  if (!Number.isFinite(parsed) || parsed < 1) return 20;
+  return Math.min(parsed, 100);
+};
 
 export const getProfileVacancies: APIGatewayProxyHandler = async (event) => {
   try {

@@ -76,6 +76,7 @@ export interface SupportTicket {
 export interface WsConnection {
   connectionId: string;
   userId: string;
+  role?: string;
   createdAt: string;
   isModerator?: boolean;
 }

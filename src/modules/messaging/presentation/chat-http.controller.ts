@@ -126,7 +126,7 @@ export const sendChatMessageHttp: APIGatewayProxyHandler = async (event) => {
       clientMessageId: body.messageId,
       transport: "http",
       skipPrechecks: legacyTestFallback,
-      requireVacancy: false,
+      requireVacancy: true,
       allowModerator: true,
       isModerator: auth.isModerator,
     });
@@ -160,6 +160,6 @@ export const sendChatMessageHttp: APIGatewayProxyHandler = async (event) => {
     });
   } catch (error: unknown) {
     log.error("Error sending chat message via HTTP", { error: errorMessage(error) });
-    return jsonResponse(500, { error: errorMessage(error) });
+    return jsonResponse(500, { error: "Error interno del servidor" });
   }
 };

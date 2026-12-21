@@ -122,9 +122,7 @@ export const CUSTOM_MESSAGE_TEMPLATES: Record<string, CustomMessageTemplate> = {
         "Se ha creado tu cuenta en <strong>JobNet</strong>. Utiliza tus credenciales temporales para iniciar sesión por primera vez:",
       ],
       codeBox: { label: "Contraseña temporal", code: codeParameter },
-      details: usernameParameter
-        ? [{ label: "Usuario", value: escapeHtml(usernameParameter) }]
-        : [],
+      details: usernameParameter ? [{ label: "Usuario", value: usernameParameter }] : [],
       cta: { text: "Iniciar Sesión", url: `${appBaseUrl}/login` },
       secondaryNotice:
         "Por tu seguridad, deberás cambiar tu contraseña temporal en tu primer inicio de sesión.",

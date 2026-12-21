@@ -180,6 +180,9 @@ describe("moderator incidents handlers", () => {
           { PK: "INCIDENT#5", reporterId: "reporter-5" },
         ],
       }); // 5 reports from distinct reporters
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: { PK: "VACANCY#job-1", SK: "METADATA", estado: "ACTIVA" },
+      }); // GetCommand vacancy
       mockDynamoSend.mockResolvedValueOnce({}); // UpdateCommand vacancy
       mockDynamoSend.mockResolvedValueOnce({}); // PutCommand audit log
 

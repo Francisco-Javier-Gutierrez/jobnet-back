@@ -1,4 +1,4 @@
-import type { JobNetEmailOptions } from "../../../utils/emailTemplate";
+import { escapeHtml, type JobNetEmailOptions } from "../../../utils/emailTemplate";
 
 const DEFAULT_APP_BASE_URL = "https://dsty3j5u0b31g.cloudfront.net";
 
@@ -24,7 +24,7 @@ export function buildApplicationRejectedEmail(
     badgeType: "danger",
     recipientName,
     paragraphs: [
-      `Te informamos que el equipo de selección de <strong>${companyName}</strong> ha concluido la revisión de las candidaturas para la vacante <strong>${jobTitle}</strong> y en esta ocasión han decidido no continuar con tu proceso.`,
+      `Te informamos que el equipo de selección de <strong>${escapeHtml(companyName)}</strong> ha concluido la revisión de las candidaturas para la vacante <strong>${escapeHtml(jobTitle)}</strong> y en esta ocasión han decidido no continuar con tu proceso.`,
       `Agradecemos enormemente el tiempo, dedicación e interés que mostraste en participar en la convocatoria.`,
     ],
     highlightBox: {
@@ -57,7 +57,7 @@ export function buildApplicationInContactEmail(
     badgeType: "info",
     recipientName,
     paragraphs: [
-      `¡Excelentes noticias! El equipo de selección de <strong>${companyName}</strong> está interesado en tu perfil para la vacante <strong>${jobTitle}</strong> y te ha avanzado a la etapa de contacto directo.`,
+      `¡Excelentes noticias! El equipo de selección de <strong>${escapeHtml(companyName)}</strong> está interesado en tu perfil para la vacante <strong>${escapeHtml(jobTitle)}</strong> y te ha avanzado a la etapa de contacto directo.`,
       `Ya puedes intercambiar mensajes de manera directa con los reclutadores a través del chat integrado en la plataforma.`,
     ],
     highlightBox: {
@@ -89,7 +89,7 @@ export function buildApplicationSelectedEmail(
     badgeType: "purple",
     recipientName,
     paragraphs: [
-      `¡Enhorabuena! Nos complace informarte que has sido seleccionado por <strong>${companyName}</strong> para la vacante <strong>${jobTitle}</strong>.`,
+      `¡Enhorabuena! Nos complace informarte que has sido seleccionado por <strong>${escapeHtml(companyName)}</strong> para la vacante <strong>${escapeHtml(jobTitle)}</strong>.`,
       `Tu perfil y trayectoria destacaron entre las postulaciones recibidas. El equipo de reclutamiento se pondrá en contacto contigo en breve para formalizar los siguientes pasos y detalles de la propuesta.`,
     ],
     details: [
@@ -116,8 +116,8 @@ export function buildApplicationHiredEmail(
     badgeType: "success",
     recipientName,
     paragraphs: [
-      `¡Es oficial! Has completado con total éxito el proceso de selección y has sido formalmente contratado para la posición <strong>${jobTitle}</strong> en <strong>${companyName}</strong>.`,
-      `¡Todo el equipo de JobNet y ${companyName} te deseamos el mayor de los éxitos en esta nueva etapa profesional!`,
+      `¡Es oficial! Has completado con total éxito el proceso de selección y has sido formalmente contratado para la posición <strong>${escapeHtml(jobTitle)}</strong> en <strong>${escapeHtml(companyName)}</strong>.`,
+      `¡Todo el equipo de JobNet y ${escapeHtml(companyName)} te deseamos el mayor de los éxitos en esta nueva etapa profesional!`,
     ],
     details: [
       { label: "Puesto", value: jobTitle },
@@ -157,7 +157,7 @@ export function buildNewApplicantEmail(input: NewApplicantEmailInput): CompanyAp
       badgeType: "success",
       recipientName: employerName,
       paragraphs: [
-        `¡Excelentes noticias! Un candidato se acaba de postular a tu vacante <strong>"${jobTitle}"</strong> en JobNet.`,
+        `¡Excelentes noticias! Un candidato se acaba de postular a tu vacante <strong>"${escapeHtml(jobTitle)}"</strong> en JobNet.`,
         "Te recomendamos revisar su perfil profesional y currículum vitae directamente en tu panel de control para dar seguimiento al proceso de evaluación.",
       ],
       details: [
@@ -193,7 +193,7 @@ export function buildBatchedApplicantsEmail(
       badgeType: "info",
       recipientName: employerName,
       paragraphs: [
-        `Tu oferta de empleo <strong>"${jobTitle}"</strong> continúa atrayendo el interés de los profesionales de la plataforma.`,
+        `Tu oferta de empleo <strong>"${escapeHtml(jobTitle)}"</strong> continúa atrayendo el interés de los profesionales de la plataforma.`,
         `Actualmente cuentas con un lote de <strong>${totalApplicants} postulaciones acumuladas</strong> listas para ser revisadas y filtradas.`,
       ],
       details: [
@@ -226,7 +226,7 @@ export function buildHighDemandEmail(input: HighDemandEmailInput): CompanyApplic
       badgeType: "gold",
       recipientName: employerName,
       paragraphs: [
-        `Tu oferta de empleo <strong>"${jobTitle}"</strong> ha alcanzado un volumen de interés sobresaliente en la plataforma con <strong>50 candidatos registrados</strong>.`,
+        `Tu oferta de empleo <strong>"${escapeHtml(jobTitle)}"</strong> ha alcanzado un volumen de interés sobresaliente en la plataforma con <strong>50 candidatos registrados</strong>.`,
         "Te sugerimos evaluar a los aspirantes a la brevedad para avanzar a las fases de entrevista o pausar la vacante si ya dispones de los candidatos idóneos.",
       ],
       details: [

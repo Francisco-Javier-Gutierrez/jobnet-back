@@ -85,10 +85,9 @@ export const createJob: APIGatewayProxyHandler = async (event) => {
 
     const parseRes = parseJsonBody<VacancyPayload>(event.body);
     if (!parseRes.success) return parseRes.response;
-    const body = parseRes.data;
-
-    const valResult = validateSchema(body, createVacancySchema);
+    const valResult = validateSchema(parseRes.data, createVacancySchema);
     if (!valResult.success) return valResult.response;
+    const body = valResult.data as VacancyPayload;
 
     const callerId = auth.userId ?? "";
     const vacancyUuid = randomUUID();
@@ -277,19 +276,79 @@ export const updateJob: APIGatewayProxyHandler = async (event) => {
       return jsonResponse(403, { error: "Not authorized to update this job" });
     }
 
-    if (!isPrivileged && body.estado !== undefined) {
-      const requestedState = str(body.estado).toUpperCase();
-      const currentState = str(existingItem.estado).toUpperCase();
-      const moderationLocked =
-        existingItem.banderaRevisionObligatoria === true ||
-        existingItem.oculta === true ||
-        existingItem.suspendida === true ||
-        ["EVALUACION", "SUSPENDIDA", "ELIMINADA", "CERRADA"].includes(currentState);
-      if (!["ACTIVA", "PAUSADA"].includes(requestedState) || moderationLocked) {
-        return jsonResponse(403, {
-          error:
-            "No autorizado para cambiar el estado de esta vacante mientras está en revisión o suspensión.",
-        });
+    const requestedState = str(body.estado).toUpperCase();
+    const currentState = str(existingItem.estado).toUpperCase();
+    const moderationLocked =
+      existingItem.banderaRevisionObligatoria === true ||
+      existingItem.oculta === true ||
+      existingItem.suspendida === true ||
+      ["EVALUACION", "SUSPENDIDA", "ELIMINADA", "CERRADA"].includes(currentState);
+    if (!isPrivileged && moderationLocked) {
+      return jsonResponse(403, {
+        error:
+          "No autorizado para modificar esta vacante mientras está en revisión, cerrada o suspensión.",
+      });
+    }
+    if (body.estado !== undefined) {
+      if (!isPrivileged) {
+        if (!["ACTIVA", "PAUSADA"].includes(requestedState)) {
+          return jsonResponse(403, {
+            error:
+              "No autorizado para cambiar el estado de esta vacante mientras está en revisión o suspensión.",
+          });
+        }
+      } else if (
+        !["ACTIVA", "PAUSADA", "CERRADA", "SUSPENDIDA", "EVALUACION", "ELIMINADA"].includes(
+          requestedState,
+        )
+      ) {
+        return jsonResponse(400, { error: "Estado de vacante inválido." });
+      }
+      body.estado = requestedState;
+    }
+
+    for (const numericField of ["maxPostulantes", "vacantesDisponibles"] as const) {
+      if (body[numericField] !== undefined && body[numericField] !== null && body[numericField] !== "") {
+        const parsed = Number(body[numericField]);
+        if (!Number.isFinite(parsed) || parsed < 1) {
+          return jsonResponse(400, { error: `El campo '${numericField}' debe ser un entero positivo.` });
+        }
+        body[numericField] = Math.floor(parsed);
+      }
+    }
+    for (const salaryField of ["salario", "salarioMinimo", "salarioMaximo"] as const) {
+      if (body[salaryField] !== undefined && body[salaryField] !== null && body[salaryField] !== "") {
+        const parsed = Number(body[salaryField]);
+        if (!Number.isFinite(parsed) || parsed < 0) {
+          return jsonResponse(400, { error: `El campo '${salaryField}' debe ser un número no negativo.` });
+        }
+        body[salaryField] = parsed;
+      }
+    }
+    const salarioMin = body.salarioMinimo !== undefined ? Number(body.salarioMinimo) : undefined;
+    const salarioMax = body.salarioMaximo !== undefined ? Number(body.salarioMaximo) : undefined;
+    if (salarioMin !== undefined && salarioMax !== undefined && salarioMin > salarioMax) {
+      return jsonResponse(400, {
+        error: "El salario mínimo no puede ser mayor que el salario máximo.",
+      });
+    }
+    for (const dateField of ["fechaCierre", "fechaVigencia"] as const) {
+      if (body[dateField] !== undefined) {
+        const rawDate = str(body[dateField]);
+        if (!rawDate || !Number.isFinite(new Date(rawDate).getTime())) {
+          return jsonResponse(400, { error: `El campo '${dateField}' debe ser una fecha válida.` });
+        }
+      }
+    }
+    for (const questionsField of ["preguntasFiltro", "screeningQuestions"] as const) {
+      if (body[questionsField] !== undefined) {
+        if (!Array.isArray(body[questionsField])) {
+          return jsonResponse(400, { error: `El campo '${questionsField}' debe ser una lista.` });
+        }
+        body[questionsField] = (body[questionsField] as unknown[])
+          .map((question) => String(question).trim().slice(0, 300))
+          .filter(Boolean)
+          .slice(0, 3);
       }
     }
 

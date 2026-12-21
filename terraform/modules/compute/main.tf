@@ -343,7 +343,8 @@ resource "aws_lambda_event_source_mapping" "suspension_stream" {
   filter_criteria {
     filter {
       pattern = jsonencode({
-        eventName = ["REMOVE"]
+        eventName    = ["REMOVE"]
+        userIdentity = { principalId = ["dynamodb.amazonaws.com"] }
       })
     }
   }

@@ -88,6 +88,15 @@ export const openIncidentAudit: APIGatewayProxyHandler = async (event) => {
       return jsonResponse(404, { error: "Incidencia no encontrada" });
     }
     const incident: DynamoRecord = rawIncident;
+    const currentStatus = str(incident.estatus).toUpperCase();
+    if (
+      ["RESUELTO", "BLOQUEADO", "RECHAZADO", "CERRADO", "APROBADO"].includes(currentStatus) ||
+      incident.auditState === "AUDIT_CONCLUDED"
+    ) {
+      return jsonResponse(409, {
+        error: "La incidencia ya fue resuelta y no puede reabrirse.",
+      });
+    }
 
     // Concurrency lock: If incident is already assigned to a different moderator
     const operatorId = auth.userId || (auth.isAdmin ? "ADMIN" : "MODERATOR");
@@ -110,7 +119,12 @@ export const openIncidentAudit: APIGatewayProxyHandler = async (event) => {
     const assignedModId = assignedModeratorId || operatorId;
     const assignedModName = assignedModeratorName || operatorName;
 
-    const parties = await resolveChatIncidentParties(incident);
+    let parties;
+    try {
+      parties = await resolveChatIncidentParties(incident);
+    } catch (err: unknown) {
+      return jsonResponse(400, { error: errorMessage(err) });
+    }
     const targetCompanyId = parties.companyId;
     const targetCandidateId = parties.candidateId;
     const jobTitle = parties.jobTitle;
@@ -266,7 +280,12 @@ export const getIncidentAuditChat: APIGatewayProxyHandler = async (event) => {
     }
     const incident: DynamoRecord = rawIncident;
 
-    const parties = await resolveChatIncidentParties(incident);
+    let parties;
+    try {
+      parties = await resolveChatIncidentParties(incident);
+    } catch (err: unknown) {
+      return jsonResponse(400, { error: errorMessage(err) });
+    }
     const jobId = parties.jobId;
     const candidateId = parties.candidateId || str(incident.candidateId);
 
@@ -370,7 +389,11 @@ export const submitIncidentAuditDictum: APIGatewayProxyHandler = async (event) =
     }
     const dictum: Dictum = rawDictum;
     const notes = str(body.notes);
-    const graceDays = body.graceDays;
+    const rawGraceDays = body.graceDays;
+    const graceDays =
+      typeof rawGraceDays === "number" && Number.isFinite(rawGraceDays)
+        ? Math.min(Math.max(Math.floor(rawGraceDays), 1), 30)
+        : 4;
 
     const timestamp = nowIso();
 
@@ -387,6 +410,21 @@ export const submitIncidentAuditDictum: APIGatewayProxyHandler = async (event) =
       return jsonResponse(404, { error: "Incidencia no encontrada" });
     }
     const incident: DynamoRecord = rawIncident;
+    const currentStatus = str(incident.estatus).toUpperCase();
+    if (
+      ["RESUELTO", "BLOQUEADO", "RECHAZADO", "CERRADO", "APROBADO"].includes(currentStatus) ||
+      incident.auditState === "AUDIT_CONCLUDED"
+    ) {
+      return jsonResponse(409, {
+        error: "La incidencia ya fue resuelta y no admite un nuevo dictamen.",
+      });
+    }
+    const incidentTargetType = str(incident.targetType).toUpperCase();
+    if (incidentTargetType && incidentTargetType !== "CHAT") {
+      return jsonResponse(400, {
+        error: "El dictamen de auditoría de mensajería solo aplica a incidencias de chat.",
+      });
+    }
 
     const callerId = auth.userId || (auth.isAdmin ? "ADMIN" : "MODERATOR");
     const assignedModeratorId = str(incident.assignedModeratorId);
@@ -399,7 +437,12 @@ export const submitIncidentAuditDictum: APIGatewayProxyHandler = async (event) =
       });
     }
 
-    const parties = await resolveChatIncidentParties(incident);
+    let parties;
+    try {
+      parties = await resolveChatIncidentParties(incident);
+    } catch (err: unknown) {
+      return jsonResponse(400, { error: errorMessage(err) });
+    }
     const companyId = parties.companyId;
     const candidateId = parties.candidateId;
     const jobTitle = parties.jobTitle;
@@ -414,7 +457,9 @@ export const submitIncidentAuditDictum: APIGatewayProxyHandler = async (event) =
       await executeOrgSuspensionInitiation(
         companyId,
         `Dictamen de Auditoría de Mensajería: Se confirman infracciones graves por ${str(incident.infraccion) || "controversia"}. Justificación: ${notes || "Infracción comprobada en evidencia probatoria."}`,
-        typeof graceDays === "number" ? graceDays : 4,
+        graceDays,
+        auth.isAdmin ? "ADMIN" : "MODERATOR",
+        callerId,
       );
     } else if (dictum === "ADVERTENCIA") {
       // Notificación de advertencia formal a la empresa
@@ -531,7 +576,7 @@ export const submitIncidentAuditDictum: APIGatewayProxyHandler = async (event) =
       targetType: "INCIDENTE",
       action: "DICTAMEN_AUDITORIA_MENSAJERIA",
       reason: `Dictamen: ${dictum}. Notas: ${notes || "Sin notas adicionales"}. Ejecutado por Moderador.`,
-      executorId: "MODERADOR",
+      executorId: callerId,
     });
 
     return jsonResponse(200, {

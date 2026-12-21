@@ -1,5 +1,5 @@
 import type { APIGatewayProxyHandler } from "aws-lambda";
-import { DeleteCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { DeleteCommand, GetCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { getEnv } from "../../../config/env";
 import { getDocumentClient } from "../../../infrastructure/aws/dynamo.client";
@@ -45,8 +45,39 @@ const findNotificationItem = (items: DynamoRecord[], notifId: string): DynamoRec
   items.find((item) => {
     const id = str(item.id);
     const sk = str(item.SK);
-    return id === notifId || sk === notifId || sk.endsWith(notifId) || sk.includes(notifId);
+    return id === notifId || sk === notifId || sk.endsWith(`#${notifId}`);
   });
+
+const organizationHasApplicantRelationship = async (
+  organizationId: string,
+  candidateId: string,
+): Promise<boolean> => {
+  try {
+    const apps = await docClient.send(
+      new QueryCommand({
+        TableName: tableName,
+        KeyConditionExpression: "PK = :pk AND begins_with(SK, :prefix)",
+        ExpressionAttributeValues: {
+          ":pk": Keys.user(candidateId).PK,
+          ":prefix": "APP#",
+        },
+        Limit: 50,
+      }),
+    );
+    for (const app of apps.Items ?? []) {
+      const jobId = str(app.SK).slice("APP#".length);
+      if (!jobId) continue;
+      const vacancy = await docClient.send(
+        new GetCommand({ TableName: tableName, Key: Keys.vacancy(jobId) }),
+      );
+      const ownerId = str(vacancy.Item?.empresaUuid) || str(vacancy.Item?.companyId);
+      if (ownerId && ownerId === organizationId) return true;
+    }
+  } catch {
+    // Fail closed on lookup errors.
+  }
+  return false;
+};
 
 const authorizeNotificationAccess = async (
   event: Parameters<APIGatewayProxyHandler>[0],
@@ -326,9 +357,30 @@ export const notifyCvInteraction: APIGatewayProxyHandler = async (event) => {
     const body = validation.data;
 
     const action = body.action === "DOWNLOAD" ? "DOWNLOAD" : "VIEW";
-    const companyName = body.companyName || body.empresa || "Una organización reclutadora";
-    const recruiterName = body.recruiterName || body.reclutador || "";
+    let companyName = body.companyName || body.empresa || "Una organización reclutadora";
+    let recruiterName = body.recruiterName || body.reclutador || "";
     const vacancyTitle = body.vacancyTitle || body.puesto || "";
+
+    if (!legacyTestBypass && !auth.isAdmin && !auth.isModerator && auth.userId) {
+      const hasRelationship = await organizationHasApplicantRelationship(auth.userId, candidateId);
+      if (!hasRelationship) {
+        return jsonResponse(403, {
+          error:
+            "Acceso denegado: no existe una postulación entre tu organización y este candidato.",
+        });
+      }
+      const profileRes = await docClient
+        .send(new GetCommand({ TableName: tableName, Key: Keys.profile(auth.userId) }))
+        .catch(() => ({ Item: null }));
+      const profile = (profileRes.Item ?? {}) as DynamoRecord;
+      companyName =
+        str(profile.nombreComercial) ||
+        str(profile.nombre) ||
+        str(profile.razonSocial) ||
+        "Una organización reclutadora";
+      recruiterName =
+        str(profile.nombre) && str(profile.nombre) !== companyName ? str(profile.nombre) : "";
+    }
     const recruiterEntity = recruiterName ? `${recruiterName} (${companyName})` : companyName;
     const isDownload = action === "DOWNLOAD";
     const title = isDownload ? "Tu CV ha sido descargado" : "Tu CV ha sido visualizado";

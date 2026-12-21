@@ -8,6 +8,7 @@ import {
 import type { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { getRepositoryDeps } from "../../../infrastructure/aws/dynamo.client";
 import { Keys } from "../../../shared/db/keys";
+import { newId } from "../../../shared/ids";
 import { logger } from "../../../shared/logging";
 import { nowIso } from "../../../shared/time";
 import { notificationService } from "../../notifications/application/notification.service";
@@ -108,7 +109,12 @@ export class InteractionService {
     targetId: string,
     userId: string,
     kind: ReactionKind,
-  ): Promise<ToggleReactionResult> {
+  ): Promise<ToggleReactionResult | null> {
+    const target = await this.client.send(
+      new GetCommand({ TableName: this.tableName, Key: targetKey(targetType, targetId) }),
+    );
+    if (!target.Item) return null;
+
     const key = reactionKey(targetType, targetId, userId, kind);
     const existing = await this.client.send(
       new GetCommand({ TableName: this.tableName, Key: key }),
@@ -116,7 +122,20 @@ export class InteractionService {
     const counterField = kind === "LIKE" ? "likesCount" : "bookmarksCount";
 
     if (existing.Item) {
-      await this.client.send(new DeleteCommand({ TableName: this.tableName, Key: key }));
+      try {
+        await this.client.send(
+          new DeleteCommand({
+            TableName: this.tableName,
+            Key: key,
+            ConditionExpression: "attribute_exists(PK)",
+          }),
+        );
+      } catch (error: unknown) {
+        if (error instanceof Error && error.name === "ConditionalCheckFailedException") {
+          return { active: false };
+        }
+        throw error;
+      }
       await updateInteractionCounter(
         this.client,
         this.tableName,
@@ -128,7 +147,20 @@ export class InteractionService {
     }
 
     const item: DynamoRecord = { ...key, fechaInteraccion: nowIso() };
-    await this.client.send(new PutCommand({ TableName: this.tableName, Item: item }));
+    try {
+      await this.client.send(
+        new PutCommand({
+          TableName: this.tableName,
+          Item: item,
+          ConditionExpression: "attribute_not_exists(PK)",
+        }),
+      );
+    } catch (error: unknown) {
+      if (error instanceof Error && error.name === "ConditionalCheckFailedException") {
+        return { active: true };
+      }
+      throw error;
+    }
     await updateInteractionCounter(
       this.client,
       this.tableName,
@@ -168,12 +200,18 @@ export class InteractionService {
     }
   }
 
-  async createComment(input: CreateCommentInput): Promise<CreatedComment> {
+  async createComment(input: CreateCommentInput): Promise<CreatedComment | null> {
+    const target = await this.client.send(
+      new GetCommand({ TableName: this.tableName, Key: targetKey(input.targetType, input.targetId) }),
+    );
+    if (!target.Item) return null;
+
     const createdAt = nowIso();
+    const commentId = newId();
     const key =
       input.targetType === InteractionTargetType.POST
-        ? Keys.postComment(input.targetId, createdAt)
-        : Keys.vacancyComment(input.targetId, createdAt);
+        ? Keys.postComment(input.targetId, createdAt, commentId)
+        : Keys.vacancyComment(input.targetId, createdAt, commentId);
 
     const commentItem: DynamoRecord = {
       ...key,
@@ -253,14 +291,20 @@ export class InteractionService {
     if (!input.commentId.startsWith(COMMENT_SK_PREFIX) && !input.legacyBypass) {
       return { kind: "not_found" };
     }
-    const postItems = await this.client.send(
-      new QueryCommand({
-        TableName: this.tableName,
-        KeyConditionExpression: "PK = :pk",
-        ExpressionAttributeValues: { ":pk": pk },
-      }),
-    );
-    const items = (postItems.Items ?? []) as DynamoRecord[];
+    const items: DynamoRecord[] = [];
+    let exclusiveStartKey: Record<string, unknown> | undefined;
+    do {
+      const postItems = await this.client.send(
+        new QueryCommand({
+          TableName: this.tableName,
+          KeyConditionExpression: "PK = :pk",
+          ExpressionAttributeValues: { ":pk": pk },
+          ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
+        }),
+      );
+      if (postItems.Items?.length) items.push(...(postItems.Items as DynamoRecord[]));
+      exclusiveStartKey = postItems.LastEvaluatedKey as Record<string, unknown> | undefined;
+    } while (exclusiveStartKey);
     const targetComment = items.find((item) => item.SK === input.commentId);
     if (!targetComment) return { kind: "not_found" };
 
@@ -319,22 +363,30 @@ export class InteractionService {
     return { kind: "deleted", action: "DELETED_PARENT" };
   }
 
-  async shareTarget(targetType: InteractionTargetType, targetId: string): Promise<ShareResult> {
-    const result = await this.client.send(
-      new UpdateCommand({
-        TableName: this.tableName,
-        Key: targetKey(targetType, targetId),
-        UpdateExpression: "ADD sharesCount :inc",
-        ExpressionAttributeValues: { ":inc": 1 },
-        ReturnValues: "UPDATED_NEW",
-      }),
-    );
-    const attrs = (result.Attributes ?? {}) as DynamoRecord;
-    const sharesCount =
-      typeof attrs.sharesCount === "number" && Number.isFinite(attrs.sharesCount)
-        ? attrs.sharesCount
-        : 1;
-    return { sharesCount };
+  async shareTarget(targetType: InteractionTargetType, targetId: string): Promise<ShareResult | null> {
+    try {
+      const result = await this.client.send(
+        new UpdateCommand({
+          TableName: this.tableName,
+          Key: targetKey(targetType, targetId),
+          UpdateExpression: "ADD sharesCount :inc",
+          ConditionExpression: "attribute_exists(PK)",
+          ExpressionAttributeValues: { ":inc": 1 },
+          ReturnValues: "UPDATED_NEW",
+        }),
+      );
+      const attrs = (result.Attributes ?? {}) as DynamoRecord;
+      const sharesCount =
+        typeof attrs.sharesCount === "number" && Number.isFinite(attrs.sharesCount)
+          ? attrs.sharesCount
+          : 1;
+      return { sharesCount };
+    } catch (error: unknown) {
+      if (error instanceof Error && error.name === "ConditionalCheckFailedException") {
+        return null;
+      }
+      throw error;
+    }
   }
 }
 

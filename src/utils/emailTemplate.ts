@@ -1,5 +1,40 @@
+import { getEnv } from "../config/env";
 import { sesClient } from "../handlers/applications/common";
 import { SendEmailCommand } from "@aws-sdk/client-ses";
+
+/** Escapes HTML special characters for safe interpolation into email markup. */
+export function escapeHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+const ALLOWED_PARAGRAPH_TAG = /<(\/?)(strong|b|em|i|br)\s*\/?>/gi;
+
+/**
+ * Sanitizes paragraph HTML: only a small allowlist of formatting tags is kept,
+ * everything else (including interpolated user/recruiter data) is HTML-escaped.
+ */
+function sanitizeParagraphHtml(input: string): string {
+  const tokens: string[] = [];
+  const nullChar = String.fromCharCode(0);
+  const source = String(input ?? "")
+    .split(nullChar)
+    .join("");
+  const withPlaceholders = source.replace(ALLOWED_PARAGRAPH_TAG, (match) => {
+    tokens.push(match);
+    return `${nullChar}${tokens.length - 1}${nullChar}`;
+  });
+  const parts = escapeHtml(withPlaceholders).split(nullChar);
+  let result = "";
+  for (let i = 0; i < parts.length; i += 1) {
+    result += i % 2 === 0 ? parts[i] : (tokens[Number(parts[i])] ?? "");
+  }
+  return result;
+}
 
 export interface EmailDetailItem {
   label: string;
@@ -97,7 +132,7 @@ export function buildJobNetHtmlEmail(options: JobNetEmailOptions): string {
   const renderedParagraphs = paragraphs
     .map(
       (p) =>
-        `<p class="jobnet-text-body" style="margin: 0 0 16px 0; color: #334155; font-size: 15px; line-height: 1.65; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">${p}</p>`,
+        `<p class="jobnet-text-body" style="margin: 0 0 16px 0; color: #334155; font-size: 15px; line-height: 1.65; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">${sanitizeParagraphHtml(p)}</p>`,
     )
     .join("");
 
@@ -108,8 +143,8 @@ export function buildJobNetHtmlEmail(options: JobNetEmailOptions): string {
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin: 22px 0;">
         <tr>
           <td align="center" style="padding: 20px 16px; background-color: #f8fafc; background-image: linear-gradient(#f8fafc, #f8fafc); border: 1px dashed #93c5fd; border-radius: 12px;">
-            ${codeBox.label ? `<div style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; color: #64748b; margin-bottom: 10px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">${codeBox.label}</div>` : ""}
-            <div style="display: inline-block; padding: 10px 22px; background-color: #ffffff; border: 1px solid #dbeafe; border-radius: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 30px; font-weight: 800; letter-spacing: 6px; color: #1d4ed8;">${codeBox.code}</div>
+            ${codeBox.label ? `<div style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; color: #64748b; margin-bottom: 10px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">${escapeHtml(codeBox.label)}</div>` : ""}
+            <div style="display: inline-block; padding: 10px 22px; background-color: #ffffff; border: 1px solid #dbeafe; border-radius: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 30px; font-weight: 800; letter-spacing: 6px; color: #1d4ed8;">${escapeHtml(codeBox.code)}</div>
           </td>
         </tr>
       </table>
@@ -123,8 +158,8 @@ export function buildJobNetHtmlEmail(options: JobNetEmailOptions): string {
       .map(
         (item) => `
         <tr>
-          <td style="padding: 11px 16px; border-bottom: 1px solid #e2e8f0; color: #64748b; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; width: 38%; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">${item.label}</td>
-          <td style="padding: 11px 16px; border-bottom: 1px solid #e2e8f0; color: #0f172a; font-size: 14px; font-weight: 600; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">${item.value}</td>
+          <td style="padding: 11px 16px; border-bottom: 1px solid #e2e8f0; color: #64748b; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; width: 38%; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">${escapeHtml(item.label)}</td>
+          <td style="padding: 11px 16px; border-bottom: 1px solid #e2e8f0; color: #0f172a; font-size: 14px; font-weight: 600; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">${escapeHtml(item.value)}</td>
         </tr>`,
       )
       .join("");
@@ -142,8 +177,8 @@ export function buildJobNetHtmlEmail(options: JobNetEmailOptions): string {
     const hlStyle = BADGE_STYLES[highlightBox.type || badgeType] || badgeStyle;
     renderedHighlight = `
       <div style="margin: 20px 0; padding: 16px 18px; background-color: ${hlStyle.bg}; background-image: linear-gradient(${hlStyle.bg}, ${hlStyle.bg}); border-left: 4px solid ${hlStyle.dot}; border-top: 1px solid ${hlStyle.border}; border-right: 1px solid ${hlStyle.border}; border-bottom: 1px solid ${hlStyle.border}; border-radius: 8px;">
-        ${highlightBox.title ? `<div style="font-weight: 700; font-size: 12px; color: ${hlStyle.text}; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 6px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">${highlightBox.title}</div>` : ""}
-        <div style="color: #1e293b; font-size: 14px; line-height: 1.6; font-style: italic; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">${highlightBox.text}</div>
+        ${highlightBox.title ? `<div style="font-weight: 700; font-size: 12px; color: ${hlStyle.text}; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 6px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">${escapeHtml(highlightBox.title)}</div>` : ""}
+        <div style="color: #1e293b; font-size: 14px; line-height: 1.6; font-style: italic; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">${escapeHtml(highlightBox.text)}</div>
       </div>
     `;
   }
@@ -155,8 +190,8 @@ export function buildJobNetHtmlEmail(options: JobNetEmailOptions): string {
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin: 28px 0 16px 0;">
         <tr>
           <td align="center">
-            <a href="${cta.url}" target="_blank" rel="noopener noreferrer" style="display: inline-block; padding: 14px 36px; background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 50%, #059669 100%); color: #ffffff; text-decoration: none; font-size: 15px; font-weight: 700; border-radius: 12px; box-shadow: 0 8px 20px rgba(37, 99, 235, 0.28); text-align: center; letter-spacing: 0.3px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
-              ${cta.text} &rarr;
+            <a href="${escapeHtml(cta.url)}" target="_blank" rel="noopener noreferrer" style="display: inline-block; padding: 14px 36px; background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 50%, #059669 100%); color: #ffffff; text-decoration: none; font-size: 15px; font-weight: 700; border-radius: 12px; box-shadow: 0 8px 20px rgba(37, 99, 235, 0.28); text-align: center; letter-spacing: 0.3px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+              ${escapeHtml(cta.text)} &rarr;
             </a>
           </td>
         </tr>
@@ -164,7 +199,7 @@ export function buildJobNetHtmlEmail(options: JobNetEmailOptions): string {
     `;
   }
 
-  const appBaseUrl = "https://dsty3j5u0b31g.cloudfront.net";
+  const appBaseUrl = getEnv().appBaseUrl.replace(/\/$/, "");
 
   return `<!DOCTYPE html>
 <html lang="es">
@@ -174,7 +209,7 @@ export function buildJobNetHtmlEmail(options: JobNetEmailOptions): string {
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light">
   <meta name="supported-color-schemes" content="light">
-  <title>${title}</title>
+  <title>${escapeHtml(title)}</title>
   <style>
     :root {
       color-scheme: light;
@@ -235,7 +270,7 @@ export function buildJobNetHtmlEmail(options: JobNetEmailOptions): string {
   
   <!-- Preheader Text (Hidden Preview sin caracteres Unicode extraños) -->
   <div style="display: none; font-size: 1px; color: #f1f5f9; line-height: 1px; max-height: 0px; max-width: 0px; opacity: 0; overflow: hidden; mso-hide: all;">
-    ${preheader || title}
+    ${escapeHtml(preheader || title)}
   </div>
 
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" class="jobnet-canvas" style="background-color: #f1f5f9; background-image: linear-gradient(#f1f5f9, #f1f5f9); min-height: 100vh; padding: 36px 12px;">
@@ -278,7 +313,7 @@ export function buildJobNetHtmlEmail(options: JobNetEmailOptions): string {
                     <!-- Notification Badge Pill -->
                     <span style="display: inline-flex; align-items: center; padding: 6px 14px; background: ${badgeStyle.bg}; border: 1px solid ${badgeStyle.border}; border-radius: 9999px; font-size: 11px; font-weight: 700; color: ${badgeStyle.text}; text-transform: uppercase; letter-spacing: 0.5px;">
                       <span style="display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: ${badgeStyle.dot}; margin-right: 6px;"></span>
-                      ${badgeText}
+                      ${escapeHtml(badgeText)}
                     </span>
                   </td>
                 </tr>
@@ -293,13 +328,13 @@ export function buildJobNetHtmlEmail(options: JobNetEmailOptions): string {
               <!-- Salutation if provided -->
               ${
                 recipientName
-                  ? `<div style="color: #64748b; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 8px;">Hola, ${recipientName}</div>`
+                  ? `<div style="color: #64748b; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 8px;">Hola, ${escapeHtml(recipientName)}</div>`
                   : `<div style="color: #64748b; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 8px;">Aviso oficial</div>`
               }
 
               <!-- Heading Title -->
               <h1 class="jobnet-text-title" style="margin: 0 0 18px 0; color: #0f172a; font-size: 22px; font-weight: 800; line-height: 1.35; letter-spacing: -0.4px;">
-                ${title}
+                ${escapeHtml(title)}
               </h1>
 
               <!-- Paragraphs -->
@@ -320,7 +355,7 @@ export function buildJobNetHtmlEmail(options: JobNetEmailOptions): string {
               <!-- Secondary Notice if provided -->
               ${
                 secondaryNotice
-                  ? `<p style="margin: 18px 0 0 0; color: #64748b; font-size: 12px; line-height: 1.5; text-align: center;">${secondaryNotice}</p>`
+                  ? `<p style="margin: 18px 0 0 0; color: #64748b; font-size: 12px; line-height: 1.5; text-align: center;">${escapeHtml(secondaryNotice)}</p>`
                   : ""
               }
 
@@ -417,7 +452,7 @@ export function buildJobNetTextEmail(options: JobNetEmailOptions): string {
 
   text += `----------------------------------------\n`;
   text += `(c) 2026 JobNet. Todos los derechos reservados.\n`;
-  text += `https://dsty3j5u0b31g.cloudfront.net\n`;
+  text += `${getEnv().appBaseUrl.replace(/\/$/, "")}\n`;
 
   return text;
 }
@@ -429,7 +464,7 @@ export async function sendStyledJobNetEmail({
   to,
   subject,
   templateOptions,
-  source = "noreply@franciscojgh.com",
+  source,
   client = sesClient,
 }: {
   to: string;
@@ -440,10 +475,11 @@ export async function sendStyledJobNetEmail({
 }) {
   const htmlBody = buildJobNetHtmlEmail(templateOptions);
   const textBody = buildJobNetTextEmail(templateOptions);
+  const fromAddress = source || getEnv().sesFromEmail;
 
   return client.send(
     new SendEmailCommand({
-      Source: source,
+      Source: fromAddress,
       Destination: {
         ToAddresses: [to],
       },

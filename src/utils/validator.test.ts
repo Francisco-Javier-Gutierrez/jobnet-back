@@ -21,10 +21,18 @@ describe("validator utility", () => {
       }
     });
 
-    it("should return empty object for empty or null strings", () => {
-      expect(parseJsonBody("").data).toEqual({});
+    it("should return empty object for null or undefined bodies", () => {
       expect(parseJsonBody(null).data).toEqual({});
       expect(parseJsonBody(undefined).data).toEqual({});
+    });
+
+    it("should reject empty string bodies with 400 INVALID_JSON", () => {
+      const res = parseJsonBody("");
+      expect(res.success).toBe(false);
+      if (!res.success) {
+        expect(res.response.statusCode).toBe(400);
+        expect(JSON.parse(res.response.body).code).toBe("INVALID_JSON");
+      }
     });
 
     it("should return 400 Bad Request on invalid JSON syntax without throwing 500", () => {

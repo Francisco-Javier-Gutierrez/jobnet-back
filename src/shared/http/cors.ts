@@ -8,7 +8,7 @@ import type { HttpHeaders } from "./response";
 export function buildCorsHeaders(origin = "*"): HttpHeaders {
   return {
     "Access-Control-Allow-Origin": origin,
-    "Access-Control-Allow-Credentials": true,
+    ...(origin !== "*" ? { "Access-Control-Allow-Credentials": true } : {}),
     "Content-Type": "application/json",
   };
 }

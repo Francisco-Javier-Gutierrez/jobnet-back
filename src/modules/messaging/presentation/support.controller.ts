@@ -71,12 +71,14 @@ export const createSupportTicket: APIGatewayProxyHandler = async (event) => {
     const subject = str(body.subject);
     const description = str(body.description);
 
-    if (subject.trim().length < 3) {
-      return jsonResponse(400, { error: "El asunto es requerido (mínimo 3 caracteres)." });
-    }
-    if (description.trim().length < 5) {
+    if (subject.trim().length < 3 || subject.trim().length > 200) {
       return jsonResponse(400, {
-        error: "La descripción es requerida (mínimo 5 caracteres).",
+        error: "El asunto es requerido (entre 3 y 200 caracteres).",
+      });
+    }
+    if (description.trim().length < 5 || description.trim().length > 5000) {
+      return jsonResponse(400, {
+        error: "La descripción es requerida (entre 5 y 5000 caracteres).",
       });
     }
 
@@ -138,6 +140,9 @@ export const getMySupportTickets: APIGatewayProxyHandler = async (event) => {
 export const getAllSupportTickets: APIGatewayProxyHandler = async (event) => {
   try {
     const auth = await extractAuthContext(event);
+    if (!auth.isAuthenticated) {
+      return jsonResponse(401, { error: "No autorizado" });
+    }
     if (!isPrivilegedAuth(auth)) {
       return jsonResponse(403, {
         error: "Acceso denegado: Consulta de soporte exclusiva para Moderadores y Administradores.",
@@ -199,6 +204,9 @@ export const sendSupportTicketMessage: APIGatewayProxyHandler = async (event) =>
     const attachments = Array.isArray(body.attachments) ? body.attachments : [];
     if (!text && attachments.length === 0) {
       return jsonResponse(400, { error: "El mensaje no puede estar vacío" });
+    }
+    if (text.length > 5000) {
+      return jsonResponse(400, { error: "El mensaje excede el límite de 5000 caracteres." });
     }
 
     const callerName = callerNameFromEvent(event, body, "Moderador");
@@ -377,6 +385,9 @@ export const resolveSupportTicket: APIGatewayProxyHandler = async (event) => {
 
     if (result.outcome === "not_found") {
       return jsonResponse(404, { error: "Ticket de soporte no encontrado" });
+    }
+    if (result.outcome === "conflict") {
+      return jsonResponse(409, { error: result.error });
     }
     if (result.outcome === "forbidden") {
       return jsonResponse(403, { error: result.error });

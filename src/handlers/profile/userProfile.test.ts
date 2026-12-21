@@ -62,6 +62,9 @@ vi.mock("@aws-sdk/lib-dynamodb", () => ({
   DeleteCommand: class {
     constructor(public params: any) {}
   },
+  UpdateCommand: class {
+    constructor(public params: any) {}
+  },
 }));
 
 import * as authHelper from "../../utils/authHelper";
@@ -172,7 +175,7 @@ describe("user profile handlers", () => {
       expect(res.statusCode).toBe(403);
     });
 
-    it("should allow update if caller email matches profile email even if callerId differs", async () => {
+    it("should deny update based on matching email alone when callerId differs", async () => {
       mockDynamoSend.mockResolvedValueOnce({
         Item: {
           PK: "USER#u-1",
@@ -181,7 +184,6 @@ describe("user profile handlers", () => {
           tipoUsuario: "CANDIDATO",
         },
       });
-      mockDynamoSend.mockResolvedValueOnce({});
 
       const event = {
         pathParameters: { id: "u-1" },
@@ -196,9 +198,7 @@ describe("user profile handlers", () => {
       } as any;
 
       const res = await updateProfile(event, {} as any, () => {});
-      expect(res.statusCode).toBe(200);
-      const data = JSON.parse(res.body);
-      expect(data.nombre).toBe("Alice Candidate");
+      expect(res.statusCode).toBe(403);
     });
 
     it("should allow update if callerId matches existing profile usuarioUuid", async () => {
@@ -310,7 +310,7 @@ describe("user profile handlers", () => {
       expect(data.PK).toBe("USER#u-1");
     });
 
-    it("should not let a moderator promote a profile to ADMIN", async () => {
+    it("should deny moderators updating profiles outside their purpose-specific endpoints", async () => {
       mockDynamoSend.mockResolvedValueOnce({
         Item: {
           PK: "USER#u-1",
@@ -318,7 +318,6 @@ describe("user profile handlers", () => {
           tipoUsuario: "CANDIDATO",
         },
       });
-      mockDynamoSend.mockResolvedValueOnce({});
 
       const event = {
         pathParameters: { id: "u-1" },
@@ -327,10 +326,7 @@ describe("user profile handlers", () => {
       } as any;
 
       const res = await updateProfile(event, {} as any, () => {});
-      expect(res.statusCode).toBe(200);
-      const data = JSON.parse(res.body);
-      expect(data.tipoUsuario).toBe("CANDIDATO");
-      expect(data.nombre).toBe("Promoted");
+      expect(res.statusCode).toBe(403);
     });
 
     it("should return 500 on database error", async () => {
@@ -446,17 +442,20 @@ describe("user profile handlers", () => {
       });
 
       const prevPool = process.env.COGNITO_USER_POOL_ID;
+      const prevClient = process.env.COGNITO_CLIENT_ID;
       process.env.COGNITO_USER_POOL_ID = "us-east-1_TestPool";
+      process.env.COGNITO_CLIENT_ID = "client-123";
       const spy = vi.spyOn(authHelper, "getVerifier").mockReturnValue(null);
 
       try {
-        // Cognito ListUsers responses (sub u-1, sub google-sub, email) then AdminDeleteUser
+        // Cognito ListUsers responses (sub u-1, sub google-sub, email), InitiateAuth, then AdminDeleteUser
         mockCognitoSend
           .mockResolvedValueOnce({ Users: [{ Username: "native-u-1", UserStatus: "CONFIRMED" }] })
           .mockResolvedValueOnce({
             Users: [{ Username: "Google_123", UserStatus: "EXTERNAL_PROVIDER" }],
           })
           .mockResolvedValueOnce({ Users: [{ Username: "native-u-1", UserStatus: "CONFIRMED" }] })
+          .mockResolvedValueOnce({ AuthenticationResult: { AccessToken: "token" } })
           .mockResolvedValueOnce({})
           .mockResolvedValueOnce({});
 
@@ -578,6 +577,7 @@ describe("user profile handlers", () => {
         const event = {
           pathParameters: { id: "u-1" },
           headers: { "x-user-id": "u-1", "x-user-email": "user@example.com" },
+          body: JSON.stringify({ password: "CorrectPassword!" }),
         } as any;
 
         const res = await deleteAccount(event, {} as any, () => {});
@@ -640,6 +640,8 @@ describe("user profile handlers", () => {
         spy.mockRestore();
         if (prevPool === undefined) delete process.env.COGNITO_USER_POOL_ID;
         else process.env.COGNITO_USER_POOL_ID = prevPool;
+        if (prevClient === undefined) delete process.env.COGNITO_CLIENT_ID;
+        else process.env.COGNITO_CLIENT_ID = prevClient;
       }
     });
 
