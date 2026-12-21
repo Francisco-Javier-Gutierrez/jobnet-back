@@ -16,6 +16,10 @@ import type { WebSocketBroadcaster, WsEventContext } from "./ws-broadcaster";
 import { chatService } from "./chat.service";
 import type { ChatService } from "./chat.service";
 import type { SendSupportMessageInput, SendSupportMessageResult } from "./chat.service";
+import {
+  UploadAccessService,
+  isAttachmentAuthorizedForSender,
+} from "../../storage/application/upload-access.service";
 
 type DynamoRecord = Record<string, unknown>;
 
@@ -116,6 +120,7 @@ export class SupportTicketService {
   private readonly tableName: string;
   private readonly broadcaster: WebSocketBroadcaster;
   private readonly chat: ChatService;
+  private readonly uploadAccess: UploadAccessService;
 
   constructor(deps: Partial<SupportTicketServiceDeps> = {}) {
     const defaults = getRepositoryDeps();
@@ -123,6 +128,10 @@ export class SupportTicketService {
     this.tableName = deps.tableName ?? defaults.tableName;
     this.broadcaster = deps.broadcaster ?? webSocketBroadcaster;
     this.chat = deps.chat ?? chatService;
+    this.uploadAccess = new UploadAccessService({
+      client: this.client,
+      tableName: this.tableName,
+    });
   }
 
   async createTicket(input: CreateTicketInput): Promise<CreateTicketResult> {
@@ -155,6 +164,21 @@ export class SupportTicketService {
     await this.client.send(new PutCommand({ TableName: this.tableName, Item: ticket }));
 
     const firstMsgId = newId();
+    const initialAttachments = (Array.isArray(input.attachments) ? input.attachments : [])
+      .filter(
+        (entry): entry is DynamoRecord =>
+          typeof entry === "object" &&
+          entry !== null &&
+          typeof (entry as DynamoRecord).url === "string",
+      )
+      .map((entry) => ({
+        url: str(entry.url),
+        name: str(entry.name) || "attachment",
+        ...(str(entry.type) ? { type: str(entry.type) } : {}),
+      }))
+      .filter((entry) => /^https:\/\//i.test(entry.url))
+      .filter((entry) => isAttachmentAuthorizedForSender(entry.url, input.userId))
+      .slice(0, 10);
     const initialMessage: DynamoRecord = {
       ...Keys.supportMessage(ticketId, timestamp, firstMsgId),
       messageId: firstMsgId,
@@ -164,22 +188,14 @@ export class SupportTicketService {
       senderRole: "USER",
       text: input.description.trim(),
       message: input.description.trim(),
-      attachments: (Array.isArray(input.attachments) ? input.attachments : [])
-        .filter(
-          (entry): entry is DynamoRecord =>
-            typeof entry === "object" &&
-            entry !== null &&
-            typeof (entry as DynamoRecord).url === "string",
-        )
-        .map((entry) => ({
-          url: str(entry.url),
-          name: str(entry.name) || "attachment",
-          ...(str(entry.type) ? { type: str(entry.type) } : {}),
-        }))
-        .filter((entry) => /^https:\/\//i.test(entry.url))
-        .slice(0, 10),
+      attachments: initialAttachments,
       createdAt: timestamp,
     };
+    await this.uploadAccess.grantForMessage({
+      senderId: input.userId,
+      participantIds: [input.userId],
+      attachments: initialAttachments,
+    });
     await this.client.send(new PutCommand({ TableName: this.tableName, Item: initialMessage }));
 
     void notifyAllModerators({

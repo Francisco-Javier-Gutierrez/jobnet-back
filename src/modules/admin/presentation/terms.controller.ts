@@ -97,7 +97,10 @@ export const updateTermsAndBroadcast: APIGatewayProxyHandler = async (event) => 
       version: result.version,
       effectiveDate: result.effectiveDate,
       notifiedCount: result.notifiedCount,
-      message: "Términos y condiciones actualizados exitosamente.",
+      queued: result.queued,
+      message: result.queued
+        ? "Términos y condiciones actualizados. Las notificaciones se enviarán en segundo plano."
+        : "Términos y condiciones actualizados exitosamente.",
     });
   } catch (error: unknown) {
     if (error instanceof TermsVersionConflictError) {

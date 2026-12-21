@@ -84,6 +84,9 @@ const CHAT_ALLOWED_EXTENSIONS = new Set(["jpg", "jpeg", "png", "webp", "gif", "p
 const PUBLIC_FOLDERS = new Set(["avatars", "logos", "posts", "jobs", "general"]);
 const PARTICIPANT_FOLDERS = new Set(["chat", "appeal", "support"]);
 
+export const isParticipantUploadFolder = (folder: string): boolean =>
+  PARTICIPANT_FOLDERS.has(folder);
+
 export const MAX_UPLOAD_SIZE_BYTES = 5 * 1024 * 1024;
 
 export interface UploadRequestInput {
@@ -228,10 +231,11 @@ export interface StorageActor {
  * - resumes: owner or privileged (ORGANIZACION access additionally requires an
  *   application relationship, enforced by the uploads controller)
  * - personal/corporate documents: owner or privileged only
- * - chat/appeal/support: authenticated participants (transport-level access)
+ * - chat/appeal/support: owner or privileged; other participants need an
+ *   explicit access grant or a verified reference in the conversation
  */
 export function canReadStoredUpload(folder: string, ownerId: string, actor: StorageActor): boolean {
-  if (PUBLIC_FOLDERS.has(folder) || PARTICIPANT_FOLDERS.has(folder)) return true;
+  if (PUBLIC_FOLDERS.has(folder)) return true;
   if (actor.isAdmin || actor.isModerator) return true;
   if (actor.userId === ownerId) return true;
   return false;

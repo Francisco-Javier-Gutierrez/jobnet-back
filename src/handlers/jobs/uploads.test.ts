@@ -20,6 +20,9 @@ vi.mock("@aws-sdk/lib-dynamodb", () => ({
   GetCommand: class {
     constructor(public params: any) {}
   },
+  PutCommand: class {
+    constructor(public params: any) {}
+  },
   QueryCommand: class {
     constructor(public params: any) {}
   },
@@ -453,6 +456,44 @@ describe("jobs uploads & emails handlers", () => {
       expect(res.statusCode).toBe(200);
       const data = JSON.parse(res.body);
       expect(data.key).toBe("uploads/resumes/user-123/cv.pdf");
+    });
+
+    it("should enforce explicit grants for participant-folder uploads", async () => {
+      const key = "uploads/chat/cand-2/123-foto.png";
+      mockDynamoSend.mockResolvedValue({ Items: [] });
+      const denied = await getViewPresignedUrl(
+        {
+          headers: authHeaders,
+          queryStringParameters: { key },
+        } as any,
+        {} as any,
+        () => {},
+      );
+      expect(denied.statusCode).toBe(403);
+
+      mockDynamoSend.mockReset();
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: { PK: `UPLOAD_ACCESS#${key}`, SK: "USER#user-123" },
+      });
+      const granted = await getViewPresignedUrl(
+        {
+          headers: authHeaders,
+          queryStringParameters: { key },
+        } as any,
+        {} as any,
+        () => {},
+      );
+      expect(granted.statusCode).toBe(200);
+
+      const owner = await getViewPresignedUrl(
+        {
+          headers: { "x-user-id": "cand-2" },
+          queryStringParameters: { key },
+        } as any,
+        {} as any,
+        () => {},
+      );
+      expect(owner.statusCode).toBe(200);
     });
 
     it("should return 500 on S3 signing error", async () => {
