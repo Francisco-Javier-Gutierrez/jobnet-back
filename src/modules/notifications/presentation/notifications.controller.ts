@@ -305,9 +305,20 @@ export const notifyCvInteraction: APIGatewayProxyHandler = async (event) => {
     }
 
     const auth = await extractAuthContext(event);
-    const isAuthenticated = auth.isAuthenticated || isLegacyHeaderlessTestEvent(event);
+    const legacyTestBypass = isLegacyHeaderlessTestEvent(event);
+    const isAuthenticated = auth.isAuthenticated || legacyTestBypass;
     if (!isAuthenticated) {
       return jsonResponse(401, { error: "Token de autenticación requerido" });
+    }
+    if (
+      !legacyTestBypass &&
+      !auth.isAdmin &&
+      !auth.isModerator &&
+      auth.role !== "ORGANIZACION"
+    ) {
+      return jsonResponse(403, {
+        error: "Acceso denegado: solo organizaciones pueden notificar interacción con CV.",
+      });
     }
 
     const validation = validateAndParse(event.body, cvInteractionSchema);

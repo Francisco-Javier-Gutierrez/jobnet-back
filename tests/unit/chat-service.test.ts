@@ -188,6 +188,36 @@ describe("ChatService", () => {
     }
   });
 
+  it("rejects support and appeal messages from non-participants", async () => {
+    fake.seed([
+      {
+        PK: "SUPPORT#t-1",
+        SK: "METADATA",
+        ticketId: "t-1",
+        userId: "owner-1",
+        status: "ABIERTO",
+      },
+    ]);
+
+    const supportIntruder = await service.sendSupportMessage({
+      ticketId: "t-1",
+      senderId: "intruder",
+      senderRole: "USER",
+      text: "No autorizado",
+      transport: "http",
+    });
+    expect(supportIntruder.outcome).toBe("forbidden");
+
+    const appealIntruder = await service.sendAppealMessage({
+      appealId: "appeal-1",
+      companyId: "org-1",
+      senderId: "intruder",
+      text: "No autorizado",
+      transport: "http",
+    });
+    expect(appealIntruder.outcome).toBe("forbidden");
+  });
+
   it("resolves WS endpoints from requestContext and offline config", () => {
     const endpoint = resolveWsEndpoint({
       requestContext: {

@@ -24,8 +24,20 @@ const log = logger.child({ module: "messaging.chat-service" });
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
 
 const CLOSED_APPLICATION_STATUSES = ["RECHAZADO", "CONTRATADO", "CERRADO"];
-const CLOSED_APPEAL_INCIDENT_STATUSES = ["RESUELTO", "RECHAZADO", "CERRADO", "APROBADO"];
-const CLOSED_APPEAL_VERIFICATION_STATUSES = ["APROBADO", "RECHAZADO", "RESUELTO", "CERRADO"];
+const CLOSED_APPEAL_INCIDENT_STATUSES = [
+  "RESUELTO",
+  "RECHAZADO",
+  "CERRADO",
+  "APROBADO",
+  "BLOQUEADO",
+];
+const CLOSED_APPEAL_VERIFICATION_STATUSES = [
+  "APROBADO",
+  "RECHAZADO",
+  "RESUELTO",
+  "CERRADO",
+  "BLOQUEADO",
+];
 const IMAGE_ATTACHMENT_PATTERN = /\.(jpg|jpeg|png|webp|gif|svg)($|\?)/i;
 
 export interface ChatServiceDeps {
@@ -77,6 +89,7 @@ export interface AppealChatMessageInput extends AttachmentInput {
   appealId: string;
   companyId: string;
   senderId: string;
+  isModerator?: boolean;
   text?: string;
   clientMessageId?: string;
   connectionId?: string;
@@ -99,7 +112,8 @@ export interface AppealMessageDto {
 export type SendAppealMessageResult =
   | { outcome: "ok"; item: DynamoRecord; broadcastDelivered: number }
   | { outcome: "duplicate"; item: DynamoRecord }
-  | { outcome: "closed"; error: string };
+  | { outcome: "closed"; error: string }
+  | { outcome: "forbidden"; error: string };
 
 export interface SendSupportMessageInput {
   ticketId: string;
@@ -382,12 +396,35 @@ export class ChatService {
       }));
   }
 
+  async canAccessAppealThread(appealId: string, userId: string): Promise<boolean> {
+    if (!appealId || !userId) return false;
+    if (appealId === userId) return true;
+
+    const vacancyRes = await this.client.send(
+      new GetCommand({ TableName: this.tableName, Key: Keys.vacancy(appealId) }),
+    );
+    const vacancy = (vacancyRes.Item ?? {}) as DynamoRecord;
+    const ownerId = str(vacancy.empresaUuid) || str(vacancy.companyId) || str(vacancy.usuarioUuid);
+    if (ownerId && ownerId === userId) return true;
+
+    const incidentRes = await this.client.send(
+      new GetCommand({ TableName: this.tableName, Key: Keys.incident(appealId) }),
+    );
+    const incident = (incidentRes.Item ?? {}) as DynamoRecord;
+    const incidentCompany =
+      str(incident.companyId) || str(incident.targetCompanyId) || str(incident.userId);
+    return Boolean(incidentCompany && incidentCompany === userId);
+  }
+
   private async isAppealClosed(appealId: string): Promise<boolean> {
     const incidentCheck = await this.client.send(
       new GetCommand({ TableName: this.tableName, Key: Keys.incident(appealId) }),
     );
     const incident = (incidentCheck.Item ?? {}) as DynamoRecord;
-    if (CLOSED_APPEAL_INCIDENT_STATUSES.includes(str(incident.estado))) {
+    const incidentStatus = str(
+      incident.estatus ?? incident.status ?? incident.estado,
+    ).toUpperCase();
+    if (CLOSED_APPEAL_INCIDENT_STATUSES.includes(incidentStatus)) {
       return true;
     }
     const verifyCheck = await this.client.send(
@@ -397,13 +434,23 @@ export class ChatService {
       }),
     );
     const verification = (verifyCheck.Item ?? {}) as DynamoRecord;
-    return CLOSED_APPEAL_VERIFICATION_STATUSES.includes(str(verification.estado));
+    const verificationStatus = str(
+      verification.estatus ?? verification.status ?? verification.estado,
+    ).toUpperCase();
+    return CLOSED_APPEAL_VERIFICATION_STATUSES.includes(verificationStatus);
   }
 
   async sendAppealMessage(input: AppealChatMessageInput): Promise<SendAppealMessageResult> {
     const { appealId, companyId, senderId } = input;
     const text = input.text || "";
     const attachmentUrl = input.attachmentUrl;
+
+    if (!input.isModerator && senderId !== companyId) {
+      return {
+        outcome: "forbidden",
+        error: "Forbidden: No autorizado para escribir en este canal de apelación.",
+      };
+    }
 
     if (!input.skipClosedCheck) {
       try {
@@ -538,6 +585,32 @@ export class ChatService {
     const isAdmin = roleUpper === "ADMIN";
     const isMod = roleUpper === "MODERATOR" || roleUpper === "MODERADOR" || isAdmin;
 
+    const supportLock = getSupportConversationLock({
+      status: str(ticket.status),
+      chatBlocked: ticket.chatBlocked === true,
+    });
+    if (supportLock.locked) {
+      return {
+        outcome: "forbidden",
+        error: supportLock.reason || "Forbidden",
+        ...(transport === "http"
+          ? {
+              details: {
+                chatBlocked: Boolean(ticket.chatBlocked),
+                status: ticket.status,
+              },
+            }
+          : {}),
+      };
+    }
+
+    if (!isMod && senderId !== str(ticket.userId)) {
+      return {
+        outcome: "forbidden",
+        error: "Forbidden: No tienes permiso para escribir en este ticket de soporte.",
+      };
+    }
+
     if (
       isMod &&
       ticket.assignedModeratorId &&
@@ -556,25 +629,6 @@ export class ChatService {
               details: {
                 assignedModeratorId: ticket.assignedModeratorId,
                 assignedModeratorName: ticket.assignedModeratorName,
-              },
-            }
-          : {}),
-      };
-    }
-
-    const supportLock = getSupportConversationLock({
-      status: str(ticket.status),
-      chatBlocked: ticket.chatBlocked === true,
-    });
-    if (supportLock.locked) {
-      return {
-        outcome: "forbidden",
-        error: supportLock.reason || "Forbidden",
-        ...(transport === "http"
-          ? {
-              details: {
-                chatBlocked: Boolean(ticket.chatBlocked),
-                status: ticket.status,
               },
             }
           : {}),
