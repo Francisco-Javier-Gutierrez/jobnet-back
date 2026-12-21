@@ -4,7 +4,11 @@ const { DynamoDBDocumentClient, ScanCommand, PutCommand } = require("@aws-sdk/li
 const client = new DynamoDBClient({ region: "us-east-1" });
 const docClient = DynamoDBDocumentClient.from(client);
 
-const TABLE_NAME = "jobnet-jobs-prod";
+const TABLE_NAME = process.env.DYNAMODB_TABLE_NAME || "";
+if (!TABLE_NAME) {
+  console.error("Define DYNAMODB_TABLE_NAME explícitamente antes de ejecutar este script.");
+  process.exit(1);
+}
 
 async function fixUrls() {
   let lastEvaluatedKey = undefined;

@@ -142,8 +142,6 @@ resource "aws_cognito_user_pool_client" "client" {
     "email",
     "openid",
     "profile",
-    "jobnet/admin",
-    "jobnet/moderator",
     "jobnet/organization",
     "jobnet/candidate"
   ]

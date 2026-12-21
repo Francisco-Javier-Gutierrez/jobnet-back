@@ -728,7 +728,11 @@ describe("applications management handlers", () => {
     });
 
     it("getJobAiRanking should return cached ranking and job cooldown if exists", async () => {
-      // 1. Vacancy ranking Get
+      // 1. Vacancy ownership lookup (assertVacancyManager)
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: { PK: "VACANCY#job-1", SK: "METADATA", empresaUuid: "comp-1" },
+      });
+      // 2. Vacancy ranking Get
       mockDynamoSend.mockResolvedValueOnce({
         Item: {
           PK: "JOB#job-1",
@@ -737,13 +741,13 @@ describe("applications management handlers", () => {
           ranking: [{ candidateId: "cand-1", matchPercentage: 95 }],
         },
       });
-      // 2. Job Cooldown Get
+      // 3. Job Cooldown Get
       mockDynamoSend.mockResolvedValueOnce({ Item: null });
 
       const res = await getJobAiRanking(
         {
           pathParameters: { id: "job-1" },
-          headers: { "x-user-id": "comp-1" },
+          headers: { "x-user-id": "comp-1", "x-user-role": "ORGANIZACION" },
         } as any,
         {} as any,
         () => {},
@@ -757,15 +761,19 @@ describe("applications management handlers", () => {
     });
 
     it("getJobAiRanking should return 200 with hasRanking: false if no ranking has been generated yet", async () => {
-      // 1. Ranking Get -> null
+      // 1. Vacancy ownership lookup (assertVacancyManager)
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: { PK: "VACANCY#job-1", SK: "METADATA", empresaUuid: "comp-1" },
+      });
+      // 2. Ranking Get -> null
       mockDynamoSend.mockResolvedValueOnce({ Item: null });
-      // 2. Job Cooldown Get -> null
+      // 3. Job Cooldown Get -> null
       mockDynamoSend.mockResolvedValueOnce({ Item: null });
 
       const res = await getJobAiRanking(
         {
           pathParameters: { id: "job-1" },
-          headers: { "x-user-id": "comp-1" },
+          headers: { "x-user-id": "comp-1", "x-user-role": "ORGANIZACION" },
         } as any,
         {} as any,
         () => {},
@@ -776,6 +784,21 @@ describe("applications management handlers", () => {
       expect(body.hasRanking).toBe(false);
       expect(body.ranking).toBeNull();
       expect(body.jobCooldown.isBlocked).toBe(false);
+    });
+
+    it("getJobAiRanking should deny candidates who are not the vacancy manager", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: { PK: "VACANCY#job-1", SK: "METADATA", empresaUuid: "comp-1" },
+      });
+      const res = await getJobAiRanking(
+        {
+          pathParameters: { id: "job-1" },
+          headers: { "x-user-id": "cand-1", "x-user-role": "CANDIDATO" },
+        } as any,
+        {} as any,
+        () => {},
+      );
+      expect(res.statusCode).toBe(403);
     });
 
     it("getUserAiCooldown should return 401 if unauthenticated and 200 with cooldown status when authenticated", async () => {

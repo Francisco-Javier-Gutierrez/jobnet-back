@@ -141,9 +141,12 @@ export const getJobAiRanking: APIGatewayProxyHandler = async (event) => {
     }
 
     const auth = await extractAuthContext(event);
-    if (!auth.isAuthenticated && !auth.userId) {
+    if (!auth.isAuthenticated || !auth.userId) {
       return jsonResponse(401, { error: "No autorizado." });
     }
+
+    const denied = await assertVacancyManager(event, jobId);
+    if (denied) return denied;
 
     const result = await docClient.send(
       new GetCommand({

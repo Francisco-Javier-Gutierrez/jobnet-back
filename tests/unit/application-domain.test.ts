@@ -82,8 +82,8 @@ describe("hasCompleteScreeningAnswers", () => {
   it("validates array-shaped answers (strings and {pregunta, respuesta} objects)", () => {
     const questions = ["Q1", "Q2"];
     expect(hasCompleteScreeningAnswers(questions, ["Sí", "No"])).toBe(true);
-    // Legacy compatibility: any non-empty string in the legacy string[] shape satisfies the check.
-    expect(hasCompleteScreeningAnswers(questions, ["Sí", "  "])).toBe(true);
+    expect(hasCompleteScreeningAnswers(questions, ["Sí", "  "])).toBe(false);
+    expect(hasCompleteScreeningAnswers(questions, ["Sí"])).toBe(false);
     expect(hasCompleteScreeningAnswers(questions, ["  ", "  "])).toBe(false);
     expect(
       hasCompleteScreeningAnswers(questions, [

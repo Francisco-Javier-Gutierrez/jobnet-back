@@ -3,7 +3,11 @@ const { DynamoDBDocumentClient, ScanCommand, PutCommand } = require("@aws-sdk/li
 
 const client = new DynamoDBClient({ region: "us-east-1" });
 const docClient = DynamoDBDocumentClient.from(client);
-const tableName = process.env.DYNAMODB_TABLE || "jobnet-jobs-prod";
+const tableName = process.env.DYNAMODB_TABLE || "";
+if (!tableName) {
+  console.error("Define DYNAMODB_TABLE explícitamente antes de ejecutar la migración.");
+  process.exit(1);
+}
 
 function updateUrlsInObject(obj) {
   if (!obj || typeof obj !== "object") return { modified: false, value: obj };

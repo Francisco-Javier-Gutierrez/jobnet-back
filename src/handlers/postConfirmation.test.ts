@@ -141,18 +141,28 @@ describe("postConfirmation handler", () => {
     await expect(handler(event, {} as never, () => {})).rejects.toThrow(/RF-74/);
   });
 
-  it("should process ADMIN user correctly", async () => {
+  it("should not grant ADMIN from self-registration metadata", async () => {
     const event = createEvent("ADMIN", "Admin User");
     const result = await handler(event, {} as never, () => {});
     expect(result).toBeDefined();
-    expect(mockDynamoSend).toHaveBeenCalled();
+    const putCall = mockDynamoSend.mock.calls.find(
+      (c) => c[0]?.constructor?.name === "PutCommand" || c[0]?.input?.Item?.PK?.startsWith("USER#"),
+    );
+    expect(putCall).toBeDefined();
+    expect(putCall[0].input.Item.tipoUsuario).toBe("PENDIENTE");
+    expect(putCall[0].input.Item.solicitudRol).toBe("ADMIN");
   });
 
-  it("should process MODERATOR user correctly", async () => {
+  it("should not grant MODERATOR from self-registration metadata", async () => {
     const event = createEvent("MODERATOR", "Mod User");
     const result = await handler(event, {} as never, () => {});
     expect(result).toBeDefined();
-    expect(mockDynamoSend).toHaveBeenCalled();
+    const putCall = mockDynamoSend.mock.calls.find(
+      (c) => c[0]?.constructor?.name === "PutCommand" || c[0]?.input?.Item?.PK?.startsWith("USER#"),
+    );
+    expect(putCall).toBeDefined();
+    expect(putCall[0].input.Item.tipoUsuario).toBe("PENDIENTE");
+    expect(putCall[0].input.Item.solicitudRol).toBe("MODERATOR");
   });
 
   it("should fallback to PENDIENTE if no tipoUsuario provided in metadata", async () => {
@@ -194,14 +204,20 @@ describe("postConfirmation handler", () => {
     expect(mockDynamoSend).toHaveBeenCalled();
   });
 
-  it("should map custom:role correctly for admin and moderator", async () => {
+  it("should not escalate custom:role admin/moderator during self-registration", async () => {
     const event1 = createEvent("", "Admin Name", "admin");
     await handler(event1, {} as never, () => {});
-    expect(mockDynamoSend).toHaveBeenCalled();
+    const adminPut = mockDynamoSend.mock.calls
+      .filter((c) => c[0]?.input?.Item?.PK?.startsWith("USER#"))
+      .pop();
+    expect(adminPut[0].input.Item.tipoUsuario).toBe("PENDIENTE");
 
     const event2 = createEvent("", "Mod Name", "moderator");
     await handler(event2, {} as never, () => {});
-    expect(mockDynamoSend).toHaveBeenCalled();
+    const modPut = mockDynamoSend.mock.calls
+      .filter((c) => c[0]?.input?.Item?.PK?.startsWith("USER#"))
+      .pop();
+    expect(modPut[0].input.Item.tipoUsuario).toBe("PENDIENTE");
   });
 
   it("should parse custom:tipoUsuario correctly when clientMetadata is missing", async () => {

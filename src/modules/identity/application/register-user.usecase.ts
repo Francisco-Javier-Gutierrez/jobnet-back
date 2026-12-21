@@ -25,8 +25,8 @@ const resolveTipoUsuario = (
     return "CANDIDATO";
   }
   if (isAspirant) return "PENDIENTE";
-  if (normalizedRole === "admin") return "ADMIN";
-  if (normalizedRole === "moderator") return "MODERATOR";
+  // Privileged roles are never granted from self-registration metadata or
+  // client-writable Cognito attributes. They must be assigned by an admin.
   if (
     normalizedRole === "company" ||
     normalizedRole === "empresa" ||
@@ -99,13 +99,6 @@ export function buildRegisteredUserItem(event: PostConfirmationTriggerEvent): Dy
       solicitudRol: detectedSolicitud,
       biografia: `Aspirante a rol de ${rolEsperado}. Cuenta en estado inactivo neutral pendiente de autorización y asignación de rol en AWS Cognito por el titular de la cuenta.`,
     });
-  } else if (tipoUsuario === "ADMIN" || tipoUsuario === "MODERATOR") {
-    Object.assign(item, {
-      fotoPerfil: "",
-      biografia: "",
-      enlacesWeb: {},
-      ubicacion: {},
-    });
   } else if (tipoUsuario === "ORGANIZACION") {
     const domain = email.includes("@") ? email.split("@")[1].toLowerCase().trim() : "";
     const isAutoVerified = isCorporateEmailDomain(domain);
@@ -163,26 +156,30 @@ export async function registerUser(event: PostConfirmationTriggerEvent): Promise
       );
     }
 
-    const tableName = getOptionalDynamoDbTable() || "jobnet-jobs-prod";
-    try {
-      const blockedRes = await docClient.send(
-        new GetCommand({
-          TableName: tableName,
-          Key: Keys.blockedDomain(domain),
-        }),
-      );
-      if (blockedRes?.Item) {
-        throw new Error(
-          `El dominio corporativo @${domain} ha sido suspendido definitivamente por prácticas fraudulentas o suplantación de identidad (RF-74).`,
+    const tableName = getOptionalDynamoDbTable();
+    if (!tableName) {
+      log.warn("Blocked domain lookup skipped: DYNAMODB_TABLE is not configured", { domain });
+    } else {
+      try {
+        const blockedRes = await docClient.send(
+          new GetCommand({
+            TableName: tableName,
+            Key: Keys.blockedDomain(domain),
+          }),
         );
+        if (blockedRes?.Item) {
+          throw new Error(
+            `El dominio corporativo @${domain} ha sido suspendido definitivamente por prácticas fraudulentas o suplantación de identidad (RF-74).`,
+          );
+        }
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (message.includes("RF-74") || message.includes("RN-3")) {
+          log.error("Registro bloqueado por RN-3/RF-74", { domain, error: message });
+          throw err;
+        }
+        log.warn("Blocked domain lookup failed (ignored)", { domain, error: message });
       }
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (message.includes("RF-74") || message.includes("RN-3")) {
-        log.error("Registro bloqueado por RN-3/RF-74", { domain, error: message });
-        throw err;
-      }
-      log.warn("Blocked domain lookup failed (ignored)", { domain, error: message });
     }
   }
 
@@ -193,9 +190,20 @@ export async function registerUser(event: PostConfirmationTriggerEvent): Promise
         new PutCommand({
           TableName: tableName,
           Item: userItem,
+          ConditionExpression: "attribute_not_exists(PK)",
         }),
       );
     } catch (error: unknown) {
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        (error as { name?: string }).name === "ConditionalCheckFailedException"
+      ) {
+        log.info("Perfil ya existente; no se sobrescribe en PostConfirmation", {
+          userId: str(userItem.PK),
+        });
+        return userItem;
+      }
       log.error("Error guardando usuario en DynamoDB", {
         error: error instanceof Error ? error.message : String(error),
       });

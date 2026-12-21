@@ -16,7 +16,6 @@ import {
   saveAuditLog,
   sendEmailToCompany,
 } from "../../../handlers/moderator/common";
-import { BASELINE_DISPUTE_CHATS } from "../application/dispute-baselines";
 import type { AuditChatMessage } from "../application/dispute-baselines";
 
 type DynamoRecord = Record<string, unknown>;
@@ -85,20 +84,10 @@ export const openIncidentAudit: APIGatewayProxyHandler = async (event) => {
     );
 
     const rawIncident = (incRes.Item ?? null) as DynamoRecord | null;
-    const incident: DynamoRecord = rawIncident || {
-      ...Keys.incident(incidentId),
-      id: incidentId,
-      targetType: "CHAT",
-      jobId: "vac-frontend-sr-01",
-      jobTitle: "Capturista / Desarrollador",
-      companyId: "org-recruiter-99",
-      companyName: "FastHiring Express S.A.S.",
-      candidateId: "cand-maria-77",
-      candidateName: "María Fernández",
-      infraccion: "DISCREPANCIA_SALARIAL",
-      reason: "Controversia grave reportada en el proceso de reclutamiento o postulación.",
-      severity: "ALTA",
-    };
+    if (!rawIncident) {
+      return jsonResponse(404, { error: "Incidencia no encontrada" });
+    }
+    const incident: DynamoRecord = rawIncident;
 
     // Concurrency lock: If incident is already assigned to a different moderator
     const operatorId = auth.userId || (auth.isAdmin ? "ADMIN" : "MODERATOR");
@@ -272,26 +261,14 @@ export const getIncidentAuditChat: APIGatewayProxyHandler = async (event) => {
     );
 
     const rawIncident = (incRes.Item ?? null) as DynamoRecord | null;
-    const incident: DynamoRecord = rawIncident || {
-      id: incidentId,
-      targetType: "CHAT",
-      jobId: "vac-frontend-sr-01",
-      jobTitle: "Capturista de Datos / Desarrollador",
-      companyId: "org-recruiter-99",
-      companyName: "FastHiring Express S.A.S.",
-      candidateId: "cand-maria-77",
-      candidateName: "María Fernández",
-      infraccion: "DISCREPANCIA_SALARIAL",
-      reason:
-        "La empresa publicó $45,000 pero en el chat privado exigió aceptar $18,000 sin prestaciones.",
-      severity: "ALTA",
-      auditState: "AUDIT_ACTIVE",
-      fechaCreacion: nowIso(new Date(Date.now() - 2 * 60 * 60 * 1000)),
-    };
+    if (!rawIncident) {
+      return jsonResponse(404, { error: "Incidencia no encontrada" });
+    }
+    const incident: DynamoRecord = rawIncident;
 
     const parties = await resolveChatIncidentParties(incident);
-    const jobId = parties.jobId || "vac-frontend-sr-01";
-    const candidateId = parties.candidateId || "cand-maria-77";
+    const jobId = parties.jobId;
+    const candidateId = parties.candidateId || str(incident.candidateId);
 
     // 2. Query DynamoDB chat messages
     let messages: AuditChatMessage[] = [];
@@ -329,19 +306,7 @@ export const getIncidentAuditChat: APIGatewayProxyHandler = async (event) => {
       log.warn("Could not query DB chat messages for audit", { error: errorMessage(err) });
     }
 
-    // 3. If no messages found in DB, provide realistic evidence corresponding to infraction type
-    if (messages.length === 0) {
-      const infractionKey = str(incident.infraccion).toUpperCase();
-      if (infractionKey.includes("SALARIO") || infractionKey.includes("DISCREPANCIA")) {
-        messages = BASELINE_DISPUTE_CHATS.SALARIO;
-      } else if (infractionKey.includes("ACOSO")) {
-        messages = BASELINE_DISPUTE_CHATS.ACOSO;
-      } else {
-        messages = BASELINE_DISPUTE_CHATS.FRAUDE;
-      }
-    }
-
-    // Sort chronologically
+    // 3. Never fabricate evidence: if the real chat has no messages, return an empty history.
     messages.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
     return jsonResponse(200, {
@@ -351,7 +316,7 @@ export const getIncidentAuditChat: APIGatewayProxyHandler = async (event) => {
         id: str(incident.id) || incidentId,
         jobId,
         jobTitle: str(incident.jobTitle) || str(incident.targetTitle) || "Vacante",
-        companyId: str(incident.companyId) || "org-recruiter-99",
+        companyId: str(incident.companyId) || "",
         companyName: str(incident.companyName) || "Organización",
         candidateId,
         candidateName: str(incident.candidateName) || str(incident.reporter) || "Candidato",
@@ -418,13 +383,10 @@ export const submitIncidentAuditDictum: APIGatewayProxyHandler = async (event) =
     );
 
     const rawIncident = (incRes.Item ?? null) as DynamoRecord | null;
-    const incident: DynamoRecord = rawIncident || {
-      id: incidentId,
-      companyId: "org-recruiter-99",
-      candidateId: "cand-maria-77",
-      jobTitle: "Vacante",
-      infraccion: "DISCREPANCIA_SALARIAL",
-    };
+    if (!rawIncident) {
+      return jsonResponse(404, { error: "Incidencia no encontrada" });
+    }
+    const incident: DynamoRecord = rawIncident;
 
     const callerId = auth.userId || (auth.isAdmin ? "ADMIN" : "MODERATOR");
     const assignedModeratorId = str(incident.assignedModeratorId);

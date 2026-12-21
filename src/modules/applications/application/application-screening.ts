@@ -17,9 +17,17 @@ export function hasCompleteScreeningAnswers(
   if (!respuestasFiltro) return false;
 
   if (Array.isArray(respuestasFiltro)) {
+    const allStrings = respuestasFiltro.every((raw: unknown) => typeof raw === "string");
+    if (allStrings) {
+      return (
+        respuestasFiltro.length >= questions.length &&
+        respuestasFiltro
+          .slice(0, questions.length)
+          .every((raw) => String(raw).trim().length > 0)
+      );
+    }
     return questions.every((question) =>
       respuestasFiltro.some((raw: unknown) => {
-        if (typeof raw === "string") return raw.trim().length > 0;
         if (typeof raw === "object" && raw !== null) {
           const entry = raw as Record<string, unknown>;
           return entry.pregunta === question && str(entry.respuesta).trim().length > 0;

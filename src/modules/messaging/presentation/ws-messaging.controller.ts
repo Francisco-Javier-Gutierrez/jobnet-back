@@ -49,10 +49,13 @@ export async function sendMessage(event: WsEvent): Promise<WsResponse> {
       if (!text && !attachmentUrl) {
         return { statusCode: 400, body: "Missing text or attachment parameter for appeal message" };
       }
+      const isModerator =
+        senderRole === "ADMIN" || senderRole === "MODERATOR" || senderRole === "MODERADOR";
       const result = await chatService.sendAppealMessage({
         appealId: body.appealId,
         companyId: body.appealCompanyId,
         senderId,
+        isModerator,
         text,
         attachmentUrl: attachmentUrl || undefined,
         attachmentType: body.attachmentType,
@@ -65,7 +68,7 @@ export async function sendMessage(event: WsEvent): Promise<WsResponse> {
         event,
       });
 
-      if (result.outcome === "closed") {
+      if (result.outcome === "closed" || result.outcome === "forbidden") {
         return { statusCode: 403, body: result.error };
       }
       if (result.outcome === "duplicate") {

@@ -132,10 +132,23 @@ describe("moderator incidents handlers", () => {
       expect(JSON.parse(response.body).error).toBe("Missing body parameter 'reason'");
     });
 
+    it("should reject unauthenticated requests that include headers", async () => {
+      const event = {
+        headers: {},
+        body: JSON.stringify({
+          jobId: "job-1",
+          reason: "Reporte anónimo malicioso",
+        }),
+      } as any;
+      const response = await createIncident(event, {} as any, () => {});
+      expect(response.statusCode).toBe(401);
+      expect(mockDynamoSend).not.toHaveBeenCalled();
+    });
+
     it("should create incident successfully without triggering auto-evaluation if < 5 reports", async () => {
       mockDynamoSend.mockResolvedValueOnce({}); // PutCommand incident
       mockDynamoSend.mockResolvedValueOnce({
-        Items: [{ PK: "INCIDENT#1" }], // Only 1 report
+        Items: [{ PK: "INCIDENT#1", reporterId: "reporter-1" }], // Only 1 report
       }); // ScanCommand recent reports
 
       const event = {
@@ -160,13 +173,13 @@ describe("moderator incidents handlers", () => {
       mockDynamoSend.mockResolvedValueOnce({}); // PutCommand incident
       mockDynamoSend.mockResolvedValueOnce({
         Items: [
-          { PK: "INCIDENT#1" },
-          { PK: "INCIDENT#2" },
-          { PK: "INCIDENT#3" },
-          { PK: "INCIDENT#4" },
-          { PK: "INCIDENT#5" },
+          { PK: "INCIDENT#1", reporterId: "reporter-1" },
+          { PK: "INCIDENT#2", reporterId: "reporter-2" },
+          { PK: "INCIDENT#3", reporterId: "reporter-3" },
+          { PK: "INCIDENT#4", reporterId: "reporter-4" },
+          { PK: "INCIDENT#5", reporterId: "reporter-5" },
         ],
-      }); // 5 reports
+      }); // 5 reports from distinct reporters
       mockDynamoSend.mockResolvedValueOnce({}); // UpdateCommand vacancy
       mockDynamoSend.mockResolvedValueOnce({}); // PutCommand audit log
 
@@ -709,7 +722,7 @@ describe("moderator incidents handlers", () => {
 
     it("should handle candidate incident and suspend candidate profile", async () => {
       mockDynamoSend.mockResolvedValueOnce({
-        Item: { PK: "INCIDENT#inc-cand-1", targetCandidateId: "cand-100" },
+        Item: { PK: "INCIDENT#inc-cand-1", candidateId: "cand-100" },
       }); // GetCommand incident
       mockDynamoSend.mockResolvedValueOnce({}); // UpdateCommand incident
       mockDynamoSend.mockResolvedValueOnce({}); // UpdateCommand candidate profile

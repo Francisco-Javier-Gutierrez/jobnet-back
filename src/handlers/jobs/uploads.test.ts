@@ -89,6 +89,38 @@ describe("jobs uploads & emails handlers", () => {
       expect(JSON.parse(res.body).error).toContain("Validación de doble extensión fallida");
     });
 
+    it("should reject SVG uploads and SVG content type for security", async () => {
+      const svgByName = await getUploadPresignedUrl(
+        {
+          headers: authHeaders,
+          queryStringParameters: {
+            filename: "logo.svg",
+            size: "1024",
+            folder: "logos",
+          },
+        } as any,
+        {} as any,
+        () => {},
+      );
+      expect(svgByName.statusCode).toBe(400);
+
+      const svgByMime = await getUploadPresignedUrl(
+        {
+          headers: authHeaders,
+          queryStringParameters: {
+            filename: "logo.png",
+            size: "1024",
+            folder: "logos",
+            contentType: "image/svg+xml",
+          },
+        } as any,
+        {} as any,
+        () => {},
+      );
+      expect(svgByMime.statusCode).toBe(400);
+      expect(JSON.parse(svgByMime.body).error).toContain("no permitido");
+    });
+
     it("should return 400 if size is missing or invalid", async () => {
       const event1 = { headers: authHeaders, queryStringParameters: { filename: "cv.pdf" } } as any;
       const res1 = await getUploadPresignedUrl(event1, {} as any, () => {});
