@@ -325,8 +325,16 @@ const verifyNativeAccountPassword = async (
         AuthParameters: { USERNAME: loginIdentifier, PASSWORD: password },
       }),
     );
-    if (res.AuthenticationResult || res.ChallengeName) {
+    if (res.AuthenticationResult) {
       return { valid: true };
+    }
+    if (res.ChallengeName) {
+      return {
+        valid: false,
+        statusCode: 401,
+        error:
+          "Tu cuenta requiere completar la verificación MFA antes de eliminar tu cuenta.",
+      };
     }
     return { valid: false, statusCode: 401, error: "No se pudo validar tu contraseña actual." };
   } catch (err: unknown) {

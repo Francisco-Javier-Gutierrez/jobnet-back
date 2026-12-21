@@ -274,6 +274,65 @@ describe("user profile handlers", () => {
       expect(data.tipoUsuario).toBe("CANDIDATO"); // Stripped back to baseItem
     });
 
+    it("should strip verification, linkage and identity fields for owners", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: {
+          PK: "USER#u-1",
+          SK: "PROFILE",
+          tipoUsuario: "CANDIDATO",
+          email: "candidate@jobnet.com",
+          linkedGoogleSub: "legit-google-sub",
+        },
+      });
+      mockDynamoSend.mockResolvedValueOnce({});
+
+      const event = {
+        pathParameters: { id: "u-1" },
+        headers: { "x-user-id": "u-1", "x-user-email": "candidate@jobnet.com" },
+        body: JSON.stringify({
+          nombre: "Alice Smith",
+          estatusVerificacion: "Verificada",
+          organizacionVerificada: true,
+          linkedGoogleSub: "victim-google-sub",
+          usuarioUuid: "victim-uuid",
+          email: "victim@jobnet.com",
+        }),
+      } as any;
+
+      const res = await updateProfile(event, {} as any, () => {});
+      expect(res.statusCode).toBe(200);
+      const data = JSON.parse(res.body);
+      expect(data.nombre).toBe("Alice Smith");
+      expect(data.estatusVerificacion).toBeUndefined();
+      expect(data.organizacionVerificada).toBeUndefined();
+      expect(data.linkedGoogleSub).toBe("legit-google-sub");
+      expect(data.email).toBe("candidate@jobnet.com");
+      expect(data.PK).toBe("USER#u-1");
+    });
+
+    it("should not let a moderator promote a profile to ADMIN", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: {
+          PK: "USER#u-1",
+          SK: "PROFILE",
+          tipoUsuario: "CANDIDATO",
+        },
+      });
+      mockDynamoSend.mockResolvedValueOnce({});
+
+      const event = {
+        pathParameters: { id: "u-1" },
+        headers: { "x-user-id": "mod-1", "x-user-role": "MODERATOR" },
+        body: JSON.stringify({ nombre: "Promoted", tipoUsuario: "ADMIN" }),
+      } as any;
+
+      const res = await updateProfile(event, {} as any, () => {});
+      expect(res.statusCode).toBe(200);
+      const data = JSON.parse(res.body);
+      expect(data.tipoUsuario).toBe("CANDIDATO");
+      expect(data.nombre).toBe("Promoted");
+    });
+
     it("should return 500 on database error", async () => {
       mockDynamoSend.mockRejectedValueOnce(new Error("Update error"));
       const res = await updateProfile(
