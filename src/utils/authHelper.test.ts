@@ -163,8 +163,8 @@ describe("authHelper utility", () => {
       },
     };
     const adminScopeRes = await extractAuthContext(adminScopeEvent);
-    expect(adminScopeRes.isAdmin).toBe(true);
-    expect(adminScopeRes.isModerator).toBe(true);
+    expect(adminScopeRes.isAdmin).toBe(false);
+    expect(adminScopeRes.isModerator).toBe(false);
   });
 
   it("should return null verifier when in local or test mode", () => {

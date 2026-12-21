@@ -52,7 +52,7 @@ export function hasScopeForRole(scopes: string[], role: "ADMIN" | "MODERATOR"): 
 export function resolveRoleFlags(
   rawRole: string,
   groups: string[],
-  scopes: string[] = [],
+  _scopes: string[] = [],
 ): { isAdmin: boolean; isModerator: boolean } {
   const normalizedGroups = groups.map((group) => group.toUpperCase());
   const hasAdminGroup = normalizedGroups.includes("ADMIN");
@@ -60,11 +60,12 @@ export function resolveRoleFlags(
     hasAdminGroup ||
     normalizedGroups.includes("MODERATOR") ||
     normalizedGroups.includes("MODERADOR");
-  const hasAdminScope = hasScopeForRole(scopes, "ADMIN");
-  const hasModScope = hasScopeForRole(scopes, "MODERATOR");
 
-  const isAdmin = rawRole === Role.ADMIN || hasAdminGroup || hasAdminScope;
-  const isModerator = isAdmin || rawRole === Role.MODERATOR || hasModGroup || hasModScope;
+  // OAuth scopes from the public app client can be requested by the caller and
+  // must never elevate privileges. Only admin-managed Cognito groups and the
+  // server-assigned role claim are trusted here.
+  const isAdmin = rawRole === Role.ADMIN || hasAdminGroup;
+  const isModerator = isAdmin || rawRole === Role.MODERATOR || hasModGroup;
   return { isAdmin, isModerator };
 }
 

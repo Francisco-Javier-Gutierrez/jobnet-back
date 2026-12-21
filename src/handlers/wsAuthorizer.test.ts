@@ -86,7 +86,7 @@ describe("wsAuthorizer handler", () => {
     expect(res.context.scopes).toBe("openid profile jobnet/candidate");
   });
 
-  it("should grant MODERATOR role when token contains jobnet/admin scope", async () => {
+  it("should NOT grant MODERATOR role from jobnet/admin scope", async () => {
     mockVerify.mockResolvedValueOnce({
       sub: "admin-123",
       email: "admin@example.com",
@@ -102,10 +102,10 @@ describe("wsAuthorizer handler", () => {
     const res = await handler(event);
     expect(res.policyDocument.Statement[0].Effect).toBe("Allow");
     expect(res.principalId).toBe("admin-123");
-    expect(res.context.role).toBe("MODERATOR");
+    expect(res.context.role).toBe("USER");
   });
 
-  it("should grant MODERATOR role when token contains jobnet/moderator scope", async () => {
+  it("should NOT grant MODERATOR role from jobnet/moderator scope", async () => {
     mockVerify.mockResolvedValueOnce({
       sub: "mod-123",
       email: "mod@example.com",
@@ -121,7 +121,7 @@ describe("wsAuthorizer handler", () => {
     const res = await handler(event);
     expect(res.policyDocument.Statement[0].Effect).toBe("Allow");
     expect(res.principalId).toBe("mod-123");
-    expect(res.context.role).toBe("MODERATOR");
+    expect(res.context.role).toBe("USER");
   });
 
   it("should grant MODERATOR role when cognito:groups contains MODERATOR or ADMIN", async () => {

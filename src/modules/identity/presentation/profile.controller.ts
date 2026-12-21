@@ -73,12 +73,36 @@ export const getProfile: APIGatewayProxyHandler = async (event) => {
   }
 };
 
-const PRIVILEGED_PROFILE_FIELDS = [
+const SYSTEM_PROFILE_FIELDS = [
+  "PK",
+  "SK",
+  "GSI1PK",
+  "GSI1SK",
+  "id",
+  "usuarioUuid",
+  "userId",
+] as const;
+
+const NON_ADMIN_PROFILE_FIELDS = [
+  ...SYSTEM_PROFILE_FIELDS,
   "tipoUsuario",
-  "organizacionVerificada",
   "estadoCuenta",
+  "organizacionVerificada",
   "bloqueada",
   "fechaFinSuspension",
+  "suspensionStatus",
+  "suspensionReason",
+  "suspensionGracePeriodEnd",
+  "apelacionIniciada",
+  "linkedGoogleSub",
+  "isFederated",
+  "origenRegistro",
+  "fechaVinculacion",
+  "solicitudRol",
+  "metodoVerificacion",
+  "dominioCorporativo",
+  "email",
+  "correo",
 ] as const;
 
 export const updateProfile: APIGatewayProxyHandler = async (event) => {
@@ -92,7 +116,7 @@ export const updateProfile: APIGatewayProxyHandler = async (event) => {
     if (!parseResult.success) return parseResult.response;
     const validation = validateSchema(parseResult.data, updateProfileSchema);
     if (!validation.success) return validation.response;
-    const body = parseResult.data;
+    const body = { ...(validation.data as DynamoRecord) };
 
     const existing = await docClient.send(
       new GetCommand({
@@ -110,9 +134,9 @@ export const updateProfile: APIGatewayProxyHandler = async (event) => {
     };
 
     const auth = await extractAuthContext(event);
-    const isPrivileged = auth.isAdmin || auth.isModerator;
+    const isAdmin = auth.isAdmin;
     const isOwner = isProfileOwner(auth, id, existingItem);
-    if (!isOwner && !isPrivileged) {
+    if (!isOwner && !isAdmin && !auth.isModerator) {
       return jsonResponse(403, { error: "Not authorized to update this profile" });
     }
 
@@ -126,9 +150,23 @@ export const updateProfile: APIGatewayProxyHandler = async (event) => {
     }
 
     const safeBody: DynamoRecord = { ...body };
-    if (!isPrivileged) {
-      for (const field of PRIVILEGED_PROFILE_FIELDS) {
+    if (!isAdmin) {
+      for (const field of NON_ADMIN_PROFILE_FIELDS) {
         delete safeBody[field];
+      }
+      // Owners may request verification, but can never self-verify or set the
+      // resulting moderation status directly.
+      if (safeBody.estatusVerificacion === "En revisión") {
+        safeBody.estatusVerificacion = "En revisión";
+      } else {
+        delete safeBody.estatusVerificacion;
+      }
+      if (!existingItem) {
+        safeBody.tipoUsuario = "CANDIDATO";
+        safeBody.estadoCuenta = "ACTIVO";
+        if (!str(baseItem.email) && auth.email) {
+          safeBody.email = auth.email;
+        }
       }
     }
 
