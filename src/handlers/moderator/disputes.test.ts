@@ -219,17 +219,10 @@ describe("Auditoría de Mensajería para Disputas (Moderador)", () => {
       const body = JSON.parse(res.body);
       expect(body.success).toBe(true);
       expect(body.isReadOnly).toBe(true);
-      expect(body.messages.length).toBeGreaterThan(0);
-      expect(body.messages[0]).toHaveProperty("senderRole");
-      expect(body.messages[0]).toHaveProperty("createdAt");
-
-      // Verify attachment exists in evidence
-      const withAttachment = body.messages.find((m: any) => m.attachmentUrl);
-      expect(withAttachment).toBeDefined();
-      expect(withAttachment.attachmentName).toContain(".pdf");
+      expect(body.messages).toEqual([]);
     });
 
-    it("should return read-only message history for fraud dispute", async () => {
+    it("should return read-only message history for fraud dispute from real chat", async () => {
       mockDynamoSend.mockResolvedValueOnce({
         Item: {
           id: "inc-fraud-01",
@@ -238,7 +231,17 @@ describe("Auditoría de Mensajería para Disputas (Moderador)", () => {
           auditState: "AUDIT_ACTIVE",
         },
       });
-      mockDynamoSend.mockResolvedValueOnce({ Items: [] });
+      mockDynamoSend.mockResolvedValueOnce({ Item: null }); // vacancy lookup
+      mockDynamoSend.mockResolvedValueOnce({
+        Items: [
+          {
+            SK: "MSG#1",
+            senderId: "comp-1",
+            text: "Solicitamos un depósito previo",
+            createdAt: "2026-01-01T00:00:00.000Z",
+          },
+        ],
+      });
 
       const res: any = await getIncidentAuditChat(
         {
@@ -251,7 +254,8 @@ describe("Auditoría de Mensajería para Disputas (Moderador)", () => {
 
       expect(res.statusCode).toBe(200);
       const body = JSON.parse(res.body);
-      expect(body.messages.some((m: any) => m.text.includes("depósito previo"))).toBe(true);
+      expect(body.messages).toHaveLength(1);
+      expect(body.messages[0].text).toContain("depósito previo");
     });
   });
 

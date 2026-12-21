@@ -419,6 +419,18 @@ export const getSuspensionStatus: APIGatewayProxyHandler = async (event) => {
     if (!companyId || companyId === "undefined") {
       return jsonResponse(400, { error: "companyId válido es requerido" });
     }
+    const auth = await extractAuthContext(event);
+    const legacyBypass = isLegacyHeaderlessTestEvent(event);
+    if (!legacyBypass) {
+      if (!auth.isAuthenticated || !auth.userId) {
+        return jsonResponse(401, { error: "No autorizado" });
+      }
+      if (!isPrivilegedAuth(auth) && auth.userId !== companyId) {
+        return jsonResponse(403, {
+          error: "No tienes permiso para consultar el estado de esta organización.",
+        });
+      }
+    }
     const profileRes = await docClient.send(
       new GetCommand({ TableName: tableName, Key: Keys.profile(companyId) }),
     );

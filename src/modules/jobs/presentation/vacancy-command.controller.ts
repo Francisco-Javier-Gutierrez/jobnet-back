@@ -277,6 +277,22 @@ export const updateJob: APIGatewayProxyHandler = async (event) => {
       return jsonResponse(403, { error: "Not authorized to update this job" });
     }
 
+    if (!isPrivileged && body.estado !== undefined) {
+      const requestedState = str(body.estado).toUpperCase();
+      const currentState = str(existingItem.estado).toUpperCase();
+      const moderationLocked =
+        existingItem.banderaRevisionObligatoria === true ||
+        existingItem.oculta === true ||
+        existingItem.suspendida === true ||
+        ["EVALUACION", "SUSPENDIDA", "ELIMINADA", "CERRADA"].includes(currentState);
+      if (!["ACTIVA", "PAUSADA"].includes(requestedState) || moderationLocked) {
+        return jsonResponse(403, {
+          error:
+            "No autorizado para cambiar el estado de esta vacante mientras está en revisión o suspensión.",
+        });
+      }
+    }
+
     if (body.title || body.titulo) {
       const titleDenied = moderateVacancyTextField("title", body.title || body.titulo || "");
       if (titleDenied) return toModerationResponse(titleDenied);
@@ -342,7 +358,13 @@ export const updateJob: APIGatewayProxyHandler = async (event) => {
     const expressionAttrValues: Record<string, unknown> = {};
     const expressionAttrNames: Record<string, string> = {};
 
+    const PRIVILEGED_JOB_FIELDS = new Set([
+      "alertaCaducidadEnviada",
+      "alertaAltaDemandaEnviada",
+      "apelacionComentarios",
+    ]);
     for (const field of ALLOWED_UPDATE_FIELDS) {
+      if (!isPrivileged && PRIVILEGED_JOB_FIELDS.has(field)) continue;
       if (body[field] !== undefined) {
         const attrKey = `#${field}`;
         const valKey = `:${field}`;
