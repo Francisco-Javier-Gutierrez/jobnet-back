@@ -116,6 +116,25 @@ describe("user profile handlers", () => {
       expect(data.completenessPercentage).toBeDefined();
     });
 
+    it("should strip MFA metadata from public profiles", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: {
+          PK: "USER#u-1",
+          SK: "PROFILE",
+          nombre: "Alice",
+          tipoUsuario: "CANDIDATO",
+          mfaEnabled: true,
+          mfaConfigured: true,
+        },
+      });
+
+      const res = await getProfile({ pathParameters: { id: "u-1" } } as any, {} as any, () => {});
+      expect(res.statusCode).toBe(200);
+      const data = JSON.parse(res.body);
+      expect(data.mfaEnabled).toBeUndefined();
+      expect(data.mfaConfigured).toBeUndefined();
+    });
+
     it("should return 500 on database error", async () => {
       mockDynamoSend.mockRejectedValueOnce(new Error("Profile DB error"));
       const res = await getProfile({ pathParameters: { id: "u-1" } } as any, {} as any, () => {});
@@ -314,6 +333,29 @@ describe("user profile handlers", () => {
       expect(data.PK).toBe("USER#u-1");
     });
 
+    it("should allow the owner to persist MFA metadata on their profile", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: {
+          PK: "USER#u-1",
+          SK: "PROFILE",
+          tipoUsuario: "CANDIDATO",
+        },
+      });
+      mockDynamoSend.mockResolvedValueOnce({});
+
+      const event = {
+        pathParameters: { id: "u-1" },
+        headers: { "x-user-id": "u-1" },
+        body: JSON.stringify({ mfaConfigured: true, mfaEnabled: true }),
+      } as any;
+
+      const res = await updateProfile(event, {} as any, () => {});
+      expect(res.statusCode).toBe(200);
+      const data = JSON.parse(res.body);
+      expect(data.mfaConfigured).toBe(true);
+      expect(data.mfaEnabled).toBe(true);
+    });
+
     it("should deny moderators updating profiles outside their purpose-specific endpoints", async () => {
       mockDynamoSend.mockResolvedValueOnce({
         Item: {
@@ -384,6 +426,8 @@ describe("user profile handlers", () => {
             telefono: "5555555555",
             linkedGoogleSub: "google-sub",
             suspensionReason: "privado",
+            mfaEnabled: true,
+            mfaConfigured: true,
           },
         ],
       });
@@ -402,6 +446,8 @@ describe("user profile handlers", () => {
       expect(list[0].telefono).toBeUndefined();
       expect(list[0].linkedGoogleSub).toBeUndefined();
       expect(list[0].suspensionReason).toBeUndefined();
+      expect(list[0].mfaEnabled).toBeUndefined();
+      expect(list[0].mfaConfigured).toBeUndefined();
     });
 
     it("should return 500 on database error", async () => {
