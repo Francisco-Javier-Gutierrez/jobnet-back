@@ -308,6 +308,44 @@ describe("moderator governance handlers", () => {
       expect(data.blocked).toBe(false);
     });
 
+    it("should forbid moderators from blocking ADMIN or MODERATOR profiles", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: { PK: "USER#admin-1", SK: "PROFILE", tipoUsuario: "ADMIN" },
+      });
+      const res = await toggleUserBlock(
+        {
+          headers: { "x-user-id": "mod-1", "x-user-role": "MODERATOR" },
+          pathParameters: { id: "admin-1" },
+          body: JSON.stringify({ blocked: true, reason: "Represalia" }),
+        } as any,
+        {} as any,
+        () => {},
+      );
+      expect(res.statusCode).toBe(403);
+    });
+
+    it("should block unblocking a formal suspension through toggleUserBlock", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: {
+          PK: "USER#comp-1",
+          SK: "PROFILE",
+          tipoUsuario: "ORGANIZACION",
+          suspensionStatus: "SUSPENDED",
+          dictamenByRole: "MODERATOR",
+        },
+      });
+      const res = await toggleUserBlock(
+        {
+          headers: { "x-user-id": "mod-1", "x-user-role": "MODERATOR" },
+          pathParameters: { id: "comp-1" },
+          body: JSON.stringify({ blocked: false }),
+        } as any,
+        {} as any,
+        () => {},
+      );
+      expect(res.statusCode).toBe(409);
+    });
+
     it("should return 500 on database error", async () => {
       mockDynamoSend.mockRejectedValueOnce(new Error("Block DB error"));
       const res = await toggleUserBlock(

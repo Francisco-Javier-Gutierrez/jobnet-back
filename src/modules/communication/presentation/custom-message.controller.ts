@@ -1,10 +1,7 @@
 import type { CustomMessageTriggerEvent, CustomMessageTriggerHandler } from "aws-lambda";
 import { getEnv } from "../../../config/env";
 import { buildJobNetHtmlEmail } from "../../../utils/emailTemplate";
-import {
-  CUSTOM_MESSAGE_TEMPLATES,
-  escapeHtml,
-} from "../templates/cognito/custom-message.templates";
+import { CUSTOM_MESSAGE_TEMPLATES } from "../templates/cognito/custom-message.templates";
 
 /** Cognito CustomMessage trigger: builds branded JobNet HTML emails for auth flows. */
 export const handler: CustomMessageTriggerHandler = async (
@@ -15,7 +12,8 @@ export const handler: CustomMessageTriggerHandler = async (
 
   const attrs = event.request.userAttributes || {};
   const rawName = attrs.name || attrs.given_name || "";
-  const recipientName = rawName ? escapeHtml(String(rawName).trim()) : undefined;
+  // HTML escaping is applied centrally by buildJobNetHtmlEmail.
+  const recipientName = rawName ? String(rawName).trim() : undefined;
 
   const emailOptions = templateConfig.buildOptions({
     codeParameter: event.request.codeParameter,

@@ -227,11 +227,14 @@ describe("Auditoría de Mensajería para Disputas (Moderador)", () => {
         Item: {
           id: "inc-fraud-01",
           jobId: "vac-capturista-01",
+          jobTitle: "Capturista",
+          companyId: "comp-1",
+          companyName: "Acme",
+          candidateId: "cand-1",
           infraccion: "FRAUDE",
           auditState: "AUDIT_ACTIVE",
         },
       });
-      mockDynamoSend.mockResolvedValueOnce({ Item: null }); // vacancy lookup
       mockDynamoSend.mockResolvedValueOnce({
         Items: [
           {

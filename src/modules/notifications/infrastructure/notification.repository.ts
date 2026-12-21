@@ -49,12 +49,7 @@ export class NotificationRepository extends DynamoRepository {
     return items.find((item) => {
       const id = typeof item.id === "string" ? item.id : "";
       const sk = typeof item.SK === "string" ? item.SK : "";
-      return (
-        id === notificationId ||
-        sk === notificationId ||
-        sk.endsWith(`#${notificationId}`) ||
-        sk.includes(notificationId)
-      );
+      return id === notificationId || sk === notificationId || sk.endsWith(`#${notificationId}`);
     });
   }
 

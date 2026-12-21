@@ -55,7 +55,18 @@ export class CatalogUseCases {
       category,
       createdAt: nowIso(),
     };
-    await this.repo.save(item);
+    try {
+      await this.repo.create(item);
+    } catch (error: unknown) {
+      if (error instanceof Error && error.name === "ConditionalCheckFailedException") {
+        return {
+          ok: false,
+          reason: "duplicate",
+          message: "Ya existe un elemento del catálogo con ese identificador",
+        };
+      }
+      throw error;
+    }
     return { ok: true, item: toDto(item) };
   }
 
@@ -85,7 +96,7 @@ export class CatalogUseCases {
     return { ok: true, item: toDto(updated) };
   }
 
-  async remove(id: string): Promise<void> {
-    await this.repo.deleteById(id);
+  async remove(id: string): Promise<boolean> {
+    return this.repo.deleteById(id);
   }
 }

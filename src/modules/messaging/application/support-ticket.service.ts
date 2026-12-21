@@ -97,6 +97,7 @@ export interface ResolveTicketInput {
 export type ResolveTicketResult =
   | { outcome: "ok"; notes: string; resolutionMessage: DynamoRecord }
   | { outcome: "not_found" }
+  | { outcome: "conflict"; error: string }
   | { outcome: "forbidden"; error: string };
 
 const log = logger.child({ module: "messaging.support-ticket" });
@@ -153,7 +154,7 @@ export class SupportTicketService {
 
     await this.client.send(new PutCommand({ TableName: this.tableName, Item: ticket }));
 
-    const firstMsgId = `msg-${Date.now()}`;
+    const firstMsgId = newId();
     const initialMessage: DynamoRecord = {
       ...Keys.supportMessage(ticketId, timestamp, firstMsgId),
       messageId: firstMsgId,
@@ -163,7 +164,20 @@ export class SupportTicketService {
       senderRole: "USER",
       text: input.description.trim(),
       message: input.description.trim(),
-      attachments: input.attachments,
+      attachments: (Array.isArray(input.attachments) ? input.attachments : [])
+        .filter(
+          (entry): entry is DynamoRecord =>
+            typeof entry === "object" &&
+            entry !== null &&
+            typeof (entry as DynamoRecord).url === "string",
+        )
+        .map((entry) => ({
+          url: str(entry.url),
+          name: str(entry.name) || "attachment",
+          ...(str(entry.type) ? { type: str(entry.type) } : {}),
+        }))
+        .filter((entry) => /^https:\/\//i.test(entry.url))
+        .slice(0, 10),
       createdAt: timestamp,
     };
     await this.client.send(new PutCommand({ TableName: this.tableName, Item: initialMessage }));
@@ -301,22 +315,32 @@ export class SupportTicketService {
         ":u": timestamp,
         ":nullType": "NULL",
       };
-      await this.client.send(
-        new UpdateCommand({
-          TableName: this.tableName,
-          Key: Keys.supportTicket(input.ticketId),
-          UpdateExpression:
-            "SET assignedModeratorId = :mid, assignedModeratorName = :mname, assignedAt = :mat, #st = :status, GSI1SK = :gsiSk, updatedAt = :u",
-          ...(input.isAdmin
-            ? {}
-            : {
-                ConditionExpression:
-                  "attribute_not_exists(assignedModeratorId) OR attribute_type(assignedModeratorId, :nullType) OR assignedModeratorId = :mid",
-              }),
-          ExpressionAttributeNames: { "#st": "status" },
-          ExpressionAttributeValues: baseValues,
-        }),
-      );
+      try {
+        await this.client.send(
+          new UpdateCommand({
+            TableName: this.tableName,
+            Key: Keys.supportTicket(input.ticketId),
+            UpdateExpression:
+              "SET assignedModeratorId = :mid, assignedModeratorName = :mname, assignedAt = :mat, #st = :status, GSI1SK = :gsiSk, updatedAt = :u",
+            ...(input.isAdmin
+              ? {}
+              : {
+                  ConditionExpression:
+                    "attribute_not_exists(assignedModeratorId) OR attribute_type(assignedModeratorId, :nullType) OR assignedModeratorId = :mid",
+                }),
+            ExpressionAttributeNames: { "#st": "status" },
+            ExpressionAttributeValues: baseValues,
+          }),
+        );
+      } catch (err: unknown) {
+        if (err instanceof Error && err.name === "ConditionalCheckFailedException") {
+          return {
+            outcome: "conflict",
+            error: "El ticket ya fue tomado por otro moderador.",
+          };
+        }
+        throw err;
+      }
 
       await this.broadcastTicketEvent(
         this.ticketBroadcastTargets(ticket),
@@ -429,6 +453,14 @@ export class SupportTicketService {
         error: "El ticket ya fue cerrado/resuelto y su chat ya es de solo lectura.",
       };
     }
+    if (Boolean(ticket.chatBlocked) === input.blocked) {
+      return {
+        outcome: "conflict",
+        error: input.blocked
+          ? "El chat del ticket ya se encuentra bloqueado."
+          : "El chat del ticket ya se encuentra habilitado.",
+      };
+    }
 
     const timestamp = nowIso();
     const resolvedCallerName = input.callerName || str(ticket.assignedModeratorName) || "Moderador";
@@ -458,7 +490,7 @@ export class SupportTicketService {
       }),
     );
 
-    const systemMsgId = `msg-${Date.now()}`;
+    const systemMsgId = newId();
     const systemMessage: DynamoRecord = {
       ...Keys.supportMessage(input.ticketId, timestamp, systemMsgId),
       messageId: systemMsgId,
@@ -557,24 +589,39 @@ export class SupportTicketService {
         error: `Solo el moderador asignado (${str(ticket.assignedModeratorName)}) o un Administrador puede cerrar este caso.`,
       };
     }
+    if (isSupportTicketClosedStatus(str(ticket.status))) {
+      return {
+        outcome: "conflict",
+        error: "El ticket ya fue cerrado/resuelto.",
+      };
+    }
 
     const timestamp = nowIso();
-    await this.client.send(
-      new UpdateCommand({
-        TableName: this.tableName,
-        Key: Keys.supportTicket(input.ticketId),
-        UpdateExpression:
-          "SET #st = :status, resolutionNotes = :rn, resolvedAt = :ra, GSI1SK = :gsiSk, updatedAt = :u",
-        ExpressionAttributeNames: { "#st": "status" },
-        ExpressionAttributeValues: {
-          ":status": "RESUELTO",
-          ":rn": input.notes,
-          ":ra": timestamp,
-          ":gsiSk": `STATUS#RESUELTO#DATE#${timestamp}`,
-          ":u": timestamp,
-        },
-      }),
-    );
+    try {
+      await this.client.send(
+        new UpdateCommand({
+          TableName: this.tableName,
+          Key: Keys.supportTicket(input.ticketId),
+          UpdateExpression:
+            "SET #st = :status, resolutionNotes = :rn, resolvedAt = :ra, GSI1SK = :gsiSk, updatedAt = :u",
+          ConditionExpression: "#st <> :resolvedStatus",
+          ExpressionAttributeNames: { "#st": "status" },
+          ExpressionAttributeValues: {
+            ":status": "RESUELTO",
+            ":resolvedStatus": "RESUELTO",
+            ":rn": input.notes,
+            ":ra": timestamp,
+            ":gsiSk": `STATUS#RESUELTO#DATE#${timestamp}`,
+            ":u": timestamp,
+          },
+        }),
+      );
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === "ConditionalCheckFailedException") {
+        return { outcome: "conflict", error: "El ticket ya fue cerrado/resuelto." };
+      }
+      throw err;
+    }
 
     const ticketUserId = str(ticket.userId);
     const ticketSubject = str(ticket.subject);
@@ -609,7 +656,7 @@ export class SupportTicketService {
       });
     });
 
-    const resolutionMsgId = `msg-${Date.now()}`;
+    const resolutionMsgId = newId();
     const resolutionMessage: DynamoRecord = {
       ...Keys.supportMessage(input.ticketId, timestamp, resolutionMsgId),
       messageId: resolutionMsgId,

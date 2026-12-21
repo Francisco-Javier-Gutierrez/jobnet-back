@@ -10,6 +10,7 @@ import { getDocumentClient } from "../../infrastructure/aws/dynamo.client";
 import { getSesClient } from "../../infrastructure/aws/ses.client";
 import { buildCorsHeaders } from "../../shared/http/cors";
 import { Keys, pk, Prefix } from "../../shared/db/keys";
+import { newId } from "../../shared/ids";
 import { logger } from "../../shared/logging";
 import { sendPushToUser } from "../../utils/webPushService";
 import { isPublicEmailDomain } from "../../utils/domainVerifier";
@@ -128,7 +129,7 @@ export interface AuditLogParams {
 }
 
 export async function saveAuditLog(params: AuditLogParams) {
-  const auditId = Math.random().toString(36).substring(2, 15);
+  const auditId = newId();
   const now = new Date();
   const timestamp = now.toISOString();
   const fecha = timestamp.split("T")[0];
@@ -318,9 +319,15 @@ export async function executeOrgSuspensionInitiation(
   callerRole: string = "MODERATOR",
   callerId?: string,
 ) {
+  const safeGraceDays =
+    typeof graceDays === "number" && Number.isFinite(graceDays)
+      ? Math.min(Math.max(Math.floor(graceDays), 1), 30)
+      : 4;
   const now = new Date();
-  const gracePeriodEnd = new Date(now.getTime() + graceDays * 24 * 60 * 60 * 1000).toISOString();
-  const ttlSeconds = Math.floor(now.getTime() / 1000) + graceDays * 24 * 60 * 60;
+  const gracePeriodEnd = new Date(
+    now.getTime() + safeGraceDays * 24 * 60 * 60 * 1000,
+  ).toISOString();
+  const ttlSeconds = Math.floor(now.getTime() / 1000) + safeGraceDays * 24 * 60 * 60;
   const timestamp = now.toISOString();
 
   // 1. Marcar empresa en estado "En revisión"
@@ -365,7 +372,7 @@ export async function executeOrgSuspensionInitiation(
   );
 
   // 3. Crear mensaje inicial de Administración en el Chat de Apelación
-  const initialMsgId = Math.random().toString(36).substring(2, 15);
+  const initialMsgId = newId();
   await docClient.send(
     new PutCommand({
       TableName: tableName,
@@ -374,7 +381,7 @@ export async function executeOrgSuspensionInitiation(
         SK: `MSG#${timestamp}#${initialMsgId}`,
         companyId,
         senderId: "ADMIN",
-        text: `[NOTIFICACIÓN OFICIAL DE ADMINISTRACIÓN] Se ha iniciado un proceso de revisión de cuenta por la siguiente infracción: "${reason}". Dispone de ${graceDays} días de gracia para presentar su justificación o evidencia.`,
+        text: `[NOTIFICACIÓN OFICIAL DE ADMINISTRACIÓN] Se ha iniciado un proceso de revisión de cuenta por la siguiente infracción: "${reason}". Dispone de ${safeGraceDays} días de gracia para presentar su justificación o evidencia.`,
         createdAt: timestamp,
         isSystemNotice: true,
       },
@@ -382,7 +389,7 @@ export async function executeOrgSuspensionInitiation(
   );
 
   // 4. Crear notificación oficial con botón de apelar para la empresa
-  const notifId = Math.random().toString(36).substring(2, 15);
+  const notifId = newId();
   await docClient.send(
     new PutCommand({
       TableName: tableName,
@@ -429,7 +436,7 @@ export async function executeOrgSuspensionInitiation(
     targetId: companyId,
     targetType: "ORGANIZACION",
     action: "INICIO_PROCESO_SUSPENSION",
-    reason: `Motivo: ${reason}. Días de gracia: ${graceDays}. Expiración: ${gracePeriodEnd}. Iniciado por: ${callerRole}`,
+    reason: `Motivo: ${reason}. Días de gracia: ${safeGraceDays}. Expiración: ${gracePeriodEnd}. Iniciado por: ${callerRole}`,
     executorId: callerId || callerRole,
   });
 
@@ -482,7 +489,7 @@ export async function sendEmailToCompany(companyId: string, subject: string, bod
       await sendStyledJobNetEmail({
         to: companyEmail,
         subject: `${subject} (${companyName})`,
-        source: "contacto@franciscojgh.com",
+        source: env.sesFromEmail,
         client: sesClient,
         templateOptions: {
           title: subject,
@@ -492,7 +499,7 @@ export async function sendEmailToCompany(companyId: string, subject: string, bod
           paragraphs: paragraphs.length > 0 ? paragraphs : [bodyText],
           cta: {
             text: "Ir a Panel Corporativo",
-            url: "https://dsty3j5u0b31g.cloudfront.net/notifications",
+            url: `${env.appBaseUrl.replace(/\/$/, "")}/notifications`,
           },
           secondaryNotice:
             "Si consideras que esta notificación requiere aclaración adicional, puedes comunicarte a través de los canales oficiales de soporte y apelaciones de JobNet.",
@@ -571,9 +578,13 @@ export async function resolveChatIncidentParties(incident: any): Promise<ChatInc
     companyId = incident.reporterId;
   }
 
-  // Fallbacks for test mocks when DynamoDB items are absent
-  if (!companyId) companyId = "org-recruiter-99";
-  if (!candidateId) candidateId = "cand-maria-77";
+  // Never fabricate parties: an unresolved incident must fail explicitly instead of
+  // sanctioning/notifying hard-coded fixture users.
+  if (!companyId || !candidateId) {
+    throw new Error(
+      "No se pudieron resolver las partes de la conversación del incidente (companyId/candidateId)",
+    );
+  }
 
   return {
     jobId,

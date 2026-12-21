@@ -68,10 +68,26 @@ export const applyToJob: APIGatewayProxyHandler = async (event) => {
       return jsonResponse(400, { error: "Missing required field 'candidateId'" });
     }
 
-    if (coverLetter && typeof coverLetter === "string" && coverLetter.length > 5000) {
-      return jsonResponse(400, {
-        error: "La carta de presentación no debe exceder los 5000 caracteres.",
-      });
+    if (coverLetter !== undefined) {
+      if (typeof coverLetter !== "string") {
+        return jsonResponse(400, {
+          error: "La carta de presentación debe ser texto.",
+        });
+      }
+      if (coverLetter.length > 5000) {
+        return jsonResponse(400, {
+          error: "La carta de presentación no debe exceder los 5000 caracteres.",
+        });
+      }
+    }
+    if (body.cvUrl !== undefined && (typeof body.cvUrl !== "string" || body.cvUrl.length > 2048)) {
+      return jsonResponse(400, { error: "La URL del CV no es válida." });
+    }
+    if (
+      body.cvFileName !== undefined &&
+      (typeof body.cvFileName !== "string" || body.cvFileName.length > 255)
+    ) {
+      return jsonResponse(400, { error: "El nombre del CV no es válido." });
     }
 
     const stripEntityPrefix = (value: string, prefix: string): string =>
@@ -97,10 +113,13 @@ export const applyToJob: APIGatewayProxyHandler = async (event) => {
       );
     }
 
-    if (jobResult.Item) {
-      const jobItem = jobResult.Item as DynamoRecord;
-      const estado = str(jobItem.estado) || str(jobItem.status);
-      if (estado === "CERRADA") {
+    if (!jobResult.Item) {
+      return jsonResponse(404, { error: "Vacante no encontrada" });
+    }
+    const jobItem = jobResult.Item as DynamoRecord;
+    {
+      const estado = (str(jobItem.estado) || str(jobItem.status) || "ACTIVA").toUpperCase();
+      if (estado === "CERRADA" || estado === "ELIMINADA") {
         return jsonResponse(400, {
           error: "Esta vacante se encuentra cerrada a nuevas postulaciones.",
         });
@@ -109,6 +128,27 @@ export const applyToJob: APIGatewayProxyHandler = async (event) => {
         return jsonResponse(400, {
           error: "Esta vacante se encuentra pausada temporalmente por la organización.",
         });
+      }
+      if (
+        estado === "SUSPENDIDA" ||
+        estado === "EVALUACION" ||
+        jobItem.isDeleted === true ||
+        jobItem.oculta === true ||
+        jobItem.suspendida === true ||
+        jobItem.banderaRevisionObligatoria === true
+      ) {
+        return jsonResponse(400, {
+          error: "Esta vacante no está disponible para recibir postulaciones.",
+        });
+      }
+      const closingDate = str(jobItem.fechaCierre) || str(jobItem.fechaVigencia);
+      if (closingDate) {
+        const closingMs = new Date(closingDate).getTime();
+        if (Number.isFinite(closingMs) && closingMs < Date.now()) {
+          return jsonResponse(400, {
+            error: "Esta vacante ha expirado y no acepta nuevas postulaciones.",
+          });
+        }
       }
 
       const maxPostulantes = jobItem.maxPostulantes;
@@ -186,7 +226,6 @@ export const applyToJob: APIGatewayProxyHandler = async (event) => {
       }),
     );
 
-    const jobItem = (jobResult.Item ?? {}) as DynamoRecord;
     const rawCompanyId =
       jobItem.empresaUuid ||
       jobItem.companyId ||

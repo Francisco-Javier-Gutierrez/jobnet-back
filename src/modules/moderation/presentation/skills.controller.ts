@@ -19,6 +19,7 @@ import {
   isPrivilegedAuth,
 } from "../../../utils/authHelper";
 import { notifyAllModerators } from "../../../utils/moderatorNotifier";
+import { evaluatePreAi } from "../../../utils/preAiFilter";
 
 type DynamoRecord = Record<string, unknown>;
 type SkillCategory = "Habilidad" | "Sector";
@@ -132,6 +133,15 @@ export const createSkillSuggestion: APIGatewayProxyHandler = async (event) => {
     if (!name) {
       return jsonResponse(400, { error: "Missing body parameter 'name'" });
     }
+    if (name.length > 100) {
+      return jsonResponse(400, { error: "El nombre de la sugerencia excede 100 caracteres." });
+    }
+    const preAi = evaluatePreAi(name);
+    if (!preAi.isClean) {
+      return jsonResponse(400, {
+        error: preAi.explanation || "La sugerencia contiene términos no permitidos.",
+      });
+    }
 
     const isSector =
       parseRes.data.category === "Sector" ||
@@ -192,7 +202,10 @@ export const resolveSkillSuggestion: APIGatewayProxyHandler = async (event) => {
     if (body.approve === undefined) {
       return jsonResponse(400, { error: "Missing body parameter 'approve'" });
     }
-    const approve = Boolean(body.approve);
+    if (typeof body.approve !== "boolean") {
+      return jsonResponse(400, { error: "El parámetro 'approve' debe ser booleano" });
+    }
+    const approve = body.approve;
     const unifyWith = str(body.unifyWith);
     const unifyMode = str(body.unifyMode);
     const addAnyway = body.addAnyway === true;

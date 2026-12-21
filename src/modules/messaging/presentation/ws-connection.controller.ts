@@ -13,21 +13,29 @@ export const handleConnect = async (wsEvent: WsEvent) => {
   const connectionId = wsEvent.requestContext?.connectionId || "";
   const authorizer = wsEvent.requestContext?.authorizer;
   const userId =
-    authorizer?.principalId || authorizer?.lambda?.principalId || authorizer?.sub || "anonymous";
-  const role = String(authorizer?.role || "").toUpperCase();
+    authorizer?.principalId || authorizer?.lambda?.principalId || authorizer?.sub || "";
+  const role = String(authorizer?.role || authorizer?.lambda?.role || "").toUpperCase();
   const isModerator = role === "MODERATOR" || role === "MODERADOR" || role === "ADMIN";
+
+  if (!connectionId || !userId) {
+    log.warn("Rejecting WebSocket connection without authenticated identity", {
+      connectionId,
+    });
+    return { statusCode: 401, body: "Unauthorized" };
+  }
 
   try {
     await connections.saveConnection({
       connectionId,
       userId,
+      role,
       createdAt: nowIso(),
       isModerator,
     });
     return { statusCode: 200, body: "Connected" };
   } catch (error: unknown) {
     log.error("Error saving WS connection", { connectionId, error: errorMessage(error) });
-    return { statusCode: 500, body: `Error: ${errorMessage(error)}` };
+    return { statusCode: 500, body: "Internal error" };
   }
 };
 
@@ -38,7 +46,7 @@ export const handleDisconnect = async (wsEvent: WsEvent) => {
     return { statusCode: 200, body: "Disconnected" };
   } catch (error: unknown) {
     log.error("Error deleting WS connection", { connectionId, error: errorMessage(error) });
-    return { statusCode: 500, body: `Error: ${errorMessage(error)}` };
+    return { statusCode: 500, body: "Internal error" };
   }
 };
 

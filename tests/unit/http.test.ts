@@ -45,12 +45,13 @@ describe("shared/http cors helpers", () => {
   it("builds cors headers and evaluates allowlists", () => {
     expect(buildCorsHeaders()).toEqual({
       "Access-Control-Allow-Origin": "*",
+      "Content-Type": "application/json",
+    });
+    expect(buildCorsHeaders("https://app.test")).toEqual({
+      "Access-Control-Allow-Origin": "https://app.test",
       "Access-Control-Allow-Credentials": true,
       "Content-Type": "application/json",
     });
-    expect(buildCorsHeaders("https://app.test")["Access-Control-Allow-Origin"]).toBe(
-      "https://app.test",
-    );
     const allowed = ["https://a.test", "https://b.test"];
     expect(isOriginAllowed(null, allowed)).toBe(true);
     expect(isOriginAllowed("https://a.test", allowed)).toBe(true);
@@ -66,9 +67,9 @@ describe("shared/http request parsers", () => {
     expect(parseJsonBody('{"a":1}')).toEqual({ success: true, data: { a: 1 } });
     expect(parseJsonBody(null)).toEqual({ success: true, data: {} });
     expect(parseJsonBody(undefined)).toEqual({ success: true, data: {} });
-    expect(parseJsonBody("")).toEqual({ success: true, data: {} });
+    expect(parseJsonBody("")).toMatchObject({ success: false });
     expect(parseJsonBody({ a: 2 })).toEqual({ success: true, data: { a: 2 } });
-    expect(parseJsonBody(42)).toEqual({ success: true, data: {} });
+    expect(parseJsonBody(42)).toMatchObject({ success: false });
 
     const invalid = parseJsonBody("{broken");
     expect(invalid.success).toBe(false);

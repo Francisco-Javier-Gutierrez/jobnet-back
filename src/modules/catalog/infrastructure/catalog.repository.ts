@@ -49,8 +49,24 @@ export class CatalogRepository extends DynamoRepository {
     await this.put(toCatalogItem(item));
   }
 
-  async deleteById(id: string): Promise<void> {
-    await this.delete(Keys.catalogItem(id));
+  async create(item: CatalogItem): Promise<void> {
+    await this.put(toCatalogItem(item), {
+      conditionExpression: "attribute_not_exists(PK)",
+    });
+  }
+
+  async deleteById(id: string): Promise<boolean> {
+    try {
+      await this.delete(Keys.catalogItem(id), {
+        conditionExpression: "attribute_exists(PK)",
+      });
+      return true;
+    } catch (error: unknown) {
+      if (error instanceof Error && error.name === "ConditionalCheckFailedException") {
+        return false;
+      }
+      throw error;
+    }
   }
 
   async listAll(): Promise<CatalogItem[]> {

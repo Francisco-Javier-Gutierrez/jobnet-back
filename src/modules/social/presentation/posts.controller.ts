@@ -12,6 +12,7 @@ import * as aiModeration from "../../../utils/aiModeration";
 import * as s3ModerationHelper from "../../../utils/s3ModerationHelper";
 import { InteractionTargetType } from "../domain/social";
 import { interactionService } from "../application/interaction.service";
+import { resolvePublicAuthorIdentity } from "../application/author-identity";
 
 type DynamoRecord = Record<string, unknown>;
 
@@ -126,10 +127,12 @@ export const getPosts: APIGatewayProxyHandler = async (event) => {
       } else if (sk.startsWith("BOOKMARK#")) {
         post.bookmarksList.push(sk.replace("BOOKMARK#", ""));
       } else if (sk.startsWith("COMMENT#")) {
+        const rawAuthor = str(item.author);
         post.comments.push({
           id: sk,
           parentId: optionalStr(item.parentId) ?? null,
-          user: str(item.author) || "Usuario",
+          // Legacy comments stored the commenter's email as author; never expose it.
+          user: rawAuthor && !rawAuthor.includes("@") ? rawAuthor : "Usuario",
           text: str(item.content),
           createdAt: str(item.createdAt) || sk.replace("COMMENT#", ""),
           isDeleted: item.isDeleted === true,
@@ -208,21 +211,37 @@ export const createPost: APIGatewayProxyHandler = async (event) => {
     const body = parseResult.data;
 
     const auth = await extractAuthContext(event);
-    if ((!auth.isAuthenticated || !auth.userId) && !isLegacyHeaderlessTestEvent(event)) {
+    const legacyTestBypass = isLegacyHeaderlessTestEvent(event);
+    if ((!auth.isAuthenticated || !auth.userId) && !legacyTestBypass) {
       return jsonResponse(401, { error: "No autorizado. Inicie sesión para publicar." });
     }
 
-    const author = str(body.author);
-    const role = str(body.role);
     const content = str(body.content);
     const media = str(body.media);
     const pdfUrl = str(body.pdfUrl);
     const pdfName = str(body.pdfName);
-    const authorAvatar = str(body.authorAvatar);
-    const fotoPerfil = str(body.fotoPerfil);
+
+    let author = str(body.author);
+    let role = str(body.role);
+    let authorAvatar = str(body.authorAvatar);
+    let fotoPerfil = str(body.fotoPerfil);
+    const authorUuid = auth.isAuthenticated && auth.userId ? auth.userId : str(body.authorUuid) || "anonymous";
+    if (auth.isAuthenticated && auth.userId) {
+      const identity = await resolvePublicAuthorIdentity(auth.userId, auth.role);
+      author = identity.name;
+      role = identity.role;
+      authorAvatar = identity.avatar;
+      fotoPerfil = identity.avatar;
+    }
 
     if (!content && !media && !pdfUrl) {
       return jsonResponse(400, { error: "Debe ingresar contenido, imagen o documento PDF." });
+    }
+    if (media && !/^https:\/\//i.test(media)) {
+      return jsonResponse(400, { error: "La URL de la imagen adjunta no es válida." });
+    }
+    if (pdfUrl && !/^https:\/\//i.test(pdfUrl)) {
+      return jsonResponse(400, { error: "La URL del documento PDF no es válida." });
     }
     if (content.length > 5000) {
       return jsonResponse(400, {
@@ -273,7 +292,6 @@ export const createPost: APIGatewayProxyHandler = async (event) => {
 
     const postUuid = newPrefixedId("post");
     const createdAt = nowIso();
-    const authorUuid = auth.userId || str(body.authorUuid) || "anonymous";
     const avatar = authorAvatar || fotoPerfil;
 
     const postItem: DynamoRecord = {
@@ -319,8 +337,15 @@ export const sharePost: APIGatewayProxyHandler = async (event) => {
     if (!id) {
       return jsonResponse(400, { error: "Falta el parámetro 'id' de la publicación" });
     }
-    const { sharesCount } = await interactionService.shareTarget(InteractionTargetType.POST, id);
-    return jsonResponse(200, { success: true, id, sharesCount });
+    const auth = await extractAuthContext(event);
+    if ((!auth.isAuthenticated || !auth.userId) && !isLegacyHeaderlessTestEvent(event)) {
+      return jsonResponse(401, { error: "No autorizado. Inicie sesión para compartir." });
+    }
+    const result = await interactionService.shareTarget(InteractionTargetType.POST, id);
+    if (!result) {
+      return jsonResponse(404, { error: "Publicación no encontrada" });
+    }
+    return jsonResponse(200, { success: true, id, sharesCount: result.sharesCount });
   } catch (error: unknown) {
     return jsonResponse(500, { error: errorMessage(error) });
   }

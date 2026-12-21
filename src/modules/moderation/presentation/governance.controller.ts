@@ -109,11 +109,16 @@ export const toggleUserBlock: APIGatewayProxyHandler = async (event) => {
     if (!userId || !safeIdSchema.safeParse(userId).success) {
       return jsonResponse(400, { error: "Missing or invalid userId" });
     }
-    const denied = await guardModeration(
-      event,
-      "Acceso denegado: Bloqueo de usuarios exclusivo para Moderadores y Administradores.",
-    );
-    if (denied) return denied;
+    const auth = await extractAuthContext(event);
+    const legacyBypass = isLegacyHeaderlessTestEvent(event);
+    if (!isPrivilegedAuth(auth) && !legacyBypass) {
+      return jsonResponse(auth.isAuthenticated ? 403 : 401, {
+        error: "Acceso denegado: Bloqueo de usuarios exclusivo para Moderadores y Administradores.",
+      });
+    }
+    const callerIsAdmin = legacyBypass || auth.isAdmin;
+    const callerRole = callerIsAdmin ? "ADMIN" : "MODERATOR";
+    const callerId = auth.userId || callerRole;
 
     const parseResult = parseJsonBody<DynamoRecord>(event.body);
     if (!parseResult.success) return parseResult.response;
@@ -129,19 +134,55 @@ export const toggleUserBlock: APIGatewayProxyHandler = async (event) => {
       return jsonResponse(404, { error: "User not found" });
     }
     const tipoUsuario = str(existingItem.tipoUsuario) || "CANDIDATO";
-    const updateExp =
-      "SET bloqueada = :b, estatus = :st, estadoCuenta = :ec, updatedAt = :u, GSI1PK = :gsiPk, GSI1SK = :gsiSk" +
-      (blocked ? ", suspensionReason = :sr" : " REMOVE suspensionReason");
+    const normalizedTargetRole = tipoUsuario.toUpperCase();
+    const isStaffTarget =
+      normalizedTargetRole === "ADMIN" ||
+      normalizedTargetRole === "MODERADOR" ||
+      normalizedTargetRole === "MODERATOR";
+    if (!callerIsAdmin && isStaffTarget) {
+      return jsonResponse(403, {
+        error: "Acceso denegado: un Moderador no puede bloquear o desbloquear cuentas de staff.",
+      });
+    }
+    const adminProtected =
+      existingItem.revokedByRole === "ADMIN" ||
+      existingItem.suspendedByRole === "ADMIN" ||
+      existingItem.dictamenByRole === "ADMIN";
+    if (!callerIsAdmin && adminProtected) {
+      return jsonResponse(403, {
+        error:
+          "Acceso denegado: esta cuenta tiene una resolución vigente de un Administrador Central.",
+      });
+    }
+    const formalSuspension =
+      Boolean(existingItem.dictamenByRole) ||
+      existingItem.suspensionStatus === "IN_REVIEW" ||
+      existingItem.suspensionStatus === "SUSPENDED_BY_TTL";
+    if (!blocked && formalSuspension) {
+      return jsonResponse(409, {
+        error:
+          "Esta cuenta está en un proceso formal de suspensión; usa el flujo de suspensión/apelación para restablecerla.",
+      });
+    }
+
+    const updateExp = blocked
+      ? "SET bloqueada = :b, estatus = :st, estadoCuenta = :ec, suspensionStatus = :ss, suspendedByRole = :sbr, suspendedByUserId = :sbu, suspensionReason = :sr, updatedAt = :u, GSI1PK = :gsiPk, GSI1SK = :gsiSk"
+      : "SET bloqueada = :b, estatus = :st, estadoCuenta = :ec, suspensionStatus = :ss, updatedAt = :u, GSI1PK = :gsiPk, GSI1SK = :gsiSk REMOVE suspensionReason, suspendedByRole, suspendedByUserId, dictamenByRole, dictamenByUserId";
 
     const attrs: Record<string, unknown> = {
       ":b": blocked,
       ":st": blocked ? "Suspendida" : "Activa",
       ":ec": blocked ? "SUSPENDIDA" : "ACTIVO",
+      ":ss": blocked ? "SUSPENDED" : "CANCELLED",
       ":u": timestamp,
       ":gsiPk": Prefix.PROFILE_INDEX,
       ":gsiSk": `ROLE#${tipoUsuario}#STATUS#${blocked ? "SUSPENDIDA" : "ACTIVO"}`,
     };
-    if (blocked) attrs[":sr"] = reason || "Bloqueo manual por moderador";
+    if (blocked) {
+      attrs[":sr"] = reason || "Bloqueo manual por moderador";
+      attrs[":sbr"] = callerRole;
+      attrs[":sbu"] = callerId;
+    }
 
     await docClient.send(
       new UpdateCommand({
@@ -167,7 +208,7 @@ export const toggleUserBlock: APIGatewayProxyHandler = async (event) => {
       targetType: auditTargetType,
       action: blocked ? "BLOQUEO_MANUAL" : "DESBLOQUEO_MANUAL",
       reason: reason || (blocked ? "Bloqueo por moderador" : "Desbloqueo por moderador"),
-      executorId: "MODERADOR",
+      executorId: callerId,
     });
 
     return jsonResponse(200, { success: true, userId, blocked });

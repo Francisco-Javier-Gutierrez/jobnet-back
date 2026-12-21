@@ -87,6 +87,9 @@ describe("moderator suspensions handlers", () => {
     });
 
     it("should initiate suspension successfully with SES email notification", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: { PK: "USER#comp-1", SK: "PROFILE", tipoUsuario: "ORGANIZACION" },
+      }); // GetCommand profile validation
       mockDynamoSend.mockResolvedValueOnce({}); // UpdateCommand profile
       mockDynamoSend.mockResolvedValueOnce({}); // PutCommand grace period
       mockDynamoSend.mockResolvedValueOnce({}); // PutCommand initial chat message
@@ -109,6 +112,9 @@ describe("moderator suspensions handlers", () => {
     });
 
     it("should initiate suspension successfully even if SES send fails", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: { PK: "USER#comp-1", SK: "PROFILE", tipoUsuario: "ORGANIZACION" },
+      }); // GetCommand profile validation
       mockDynamoSend.mockResolvedValueOnce({}); // UpdateCommand profile
       mockDynamoSend.mockResolvedValueOnce({}); // PutCommand grace period
       mockDynamoSend.mockResolvedValueOnce({}); // PutCommand initial chat message
@@ -257,6 +263,35 @@ describe("moderator suspensions handlers", () => {
       expect(jobUpdates).toHaveLength(0);
     });
 
+    it("should not allow a moderator to bypass the 3-message gate with body.force", async () => {
+      const event = {
+        headers: { "x-user-id": "mod-1", "x-user-role": "MODERATOR" },
+        pathParameters: { id: "comp-1" },
+        body: JSON.stringify({ notes: "Force", force: true }),
+      } as any;
+
+      const res = await cancelSuspension(event, {} as any, () => {});
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body).error).toContain("al menos 3 mensajes");
+    });
+
+    it("should prevent a moderator from revoking a suspension dictated by an ADMIN", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: { PK: "SUSPENSION#comp-1", SK: "GRACE_PERIOD", initiatedByRole: "ADMIN" },
+      }); // grace lookup
+      mockDynamoSend.mockResolvedValueOnce({ Item: null }); // profile lookup
+
+      const event = {
+        headers: { "x-user-id": "mod-1", "x-user-role": "MODERATOR" },
+        pathParameters: { id: "comp-1" },
+        body: JSON.stringify({ notes: "Intento de revocación" }),
+      } as any;
+
+      const res = await cancelSuspension(event, {} as any, () => {});
+      expect(res.statusCode).toBe(403);
+      expect(JSON.parse(res.body).error).toContain("Administrador Central");
+    });
+
     it("should return 500 on database error", async () => {
       mockDynamoSend.mockResolvedValueOnce({
         Items: [{ senderId: "comp-1" }, { senderId: "comp-1" }, { senderId: "comp-1" }],
@@ -381,6 +416,7 @@ describe("moderator suspensions handlers", () => {
         Records: [
           {
             eventName: "REMOVE",
+            userIdentity: { type: "Service", principalId: "dynamodb.amazonaws.com" },
             dynamodb: {
               OldImage: {
                 PK: { S: "SUSPENSION#comp-1" },
@@ -408,6 +444,7 @@ describe("moderator suspensions handlers", () => {
         Records: [
           {
             eventName: "REMOVE",
+            userIdentity: { type: "Service", principalId: "dynamodb.amazonaws.com" },
             dynamodb: {
               OldImage: {
                 PK: { S: "VACANCY_SUSPENSION#job-1" },
@@ -437,6 +474,47 @@ describe("moderator suspensions handlers", () => {
       };
 
       await expect(handleSuspensionExpiry(streamEvent)).resolves.not.toThrow();
+    });
+
+    it("should ignore manual REMOVE events not originated by DynamoDB TTL", async () => {
+      mockDynamoSend.mockClear();
+      const streamEvent = {
+        Records: [
+          {
+            eventName: "REMOVE",
+            userIdentity: {
+              type: "AWS::IAM::Role",
+              principalId: "AROAXYZ:moderator-role",
+            },
+            dynamodb: {
+              OldImage: {
+                PK: { S: "SUSPENSION#comp-1" },
+                SK: { S: "GRACE_PERIOD" },
+                companyId: { S: "comp-1" },
+                status: { S: "IN_REVIEW" },
+              },
+            },
+          },
+          {
+            eventName: "REMOVE",
+            userIdentity: {
+              type: "AWS::IAM::Role",
+              principalId: "AROAXYZ:moderator-role",
+            },
+            dynamodb: {
+              OldImage: {
+                PK: { S: "VACANCY_SUSPENSION#job-1" },
+                SK: { S: "GRACE_PERIOD" },
+                jobId: { S: "job-1" },
+                status: { S: "EVALUACION" },
+              },
+            },
+          },
+        ],
+      };
+
+      await expect(handleSuspensionExpiry(streamEvent)).resolves.not.toThrow();
+      expect(mockDynamoSend).not.toHaveBeenCalled();
     });
   });
 

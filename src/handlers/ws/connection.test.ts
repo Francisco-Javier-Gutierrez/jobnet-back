@@ -69,11 +69,24 @@ describe("ws connection handlers", () => {
       expect(res.statusCode).toBe(200);
     });
 
+    it("should reject unauthenticated connections with 401", async () => {
+      const event = {
+        requestContext: { connectionId: "conn-1" },
+      } as any;
+
+      const res = await connect(event, {} as any, () => {});
+      expect(res.statusCode).toBe(401);
+      expect(mockDynamoSend).not.toHaveBeenCalled();
+    });
+
     it("should return 500 on database error during connect", async () => {
       mockDynamoSend.mockRejectedValueOnce(new Error("Connect error"));
 
       const event = {
-        requestContext: { connectionId: "conn-1" },
+        requestContext: {
+          connectionId: "conn-1",
+          authorizer: { principalId: "u-1" },
+        },
       } as any;
 
       const res = await connect(event, {} as any, () => {});

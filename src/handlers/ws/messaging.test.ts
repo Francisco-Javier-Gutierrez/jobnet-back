@@ -54,8 +54,11 @@ describe("ws messaging engine", () => {
   describe("sendMessage - Appeal Chat", () => {
     it("should return 400 if appeal message is missing text and attachment", async () => {
       const event = {
-        requestContext: { connectionId: "conn-1" },
-        body: JSON.stringify({ appealId: "app-1", appealCompanyId: "comp-1" }),
+        requestContext: {
+          connectionId: "conn-1",
+          authorizer: { principalId: "comp-1", role: "USER" },
+        },
+        body: JSON.stringify({ appealId: "comp-1", appealCompanyId: "comp-1" }),
       } as any;
 
       const res = await sendMessage(event);
@@ -63,15 +66,19 @@ describe("ws messaging engine", () => {
     });
 
     it("should return 403 if appeal is closed via verification request check", async () => {
+      mockDynamoSend.mockResolvedValueOnce({ Item: null }); // Profile check (org thread)
       mockDynamoSend.mockResolvedValueOnce({ Item: null }); // Incident check
       mockDynamoSend.mockResolvedValueOnce({
-        Item: { PK: "VERIFICATION_REQUEST#app-1", estado: "APROBADO" },
+        Item: { PK: "VERIFICATION_REQUEST#comp-1", estado: "APROBADO" },
       }); // Verification check
 
       const event = {
-        requestContext: { connectionId: "conn-1" },
+        requestContext: {
+          connectionId: "conn-1",
+          authorizer: { principalId: "comp-1", role: "USER" },
+        },
         body: JSON.stringify({
-          appealId: "app-1",
+          appealId: "comp-1",
           appealCompanyId: "comp-1",
           text: "Hola",
         }),
@@ -82,14 +89,18 @@ describe("ws messaging engine", () => {
     });
 
     it("should return 403 if appeal is closed", async () => {
+      mockDynamoSend.mockResolvedValueOnce({ Item: null }); // Profile check
       mockDynamoSend.mockResolvedValueOnce({
-        Item: { PK: "INCIDENT#app-1", estado: "RESUELTO" },
+        Item: { PK: "INCIDENT#comp-1", estado: "RESUELTO" },
       });
 
       const event = {
-        requestContext: { connectionId: "conn-1" },
+        requestContext: {
+          connectionId: "conn-1",
+          authorizer: { principalId: "comp-1", role: "USER" },
+        },
         body: JSON.stringify({
-          appealId: "app-1",
+          appealId: "comp-1",
           appealCompanyId: "comp-1",
           text: "Hola",
         }),
@@ -100,6 +111,7 @@ describe("ws messaging engine", () => {
     });
 
     it("should send appeal message with idempotency duplicate check", async () => {
+      mockDynamoSend.mockResolvedValueOnce({ Item: null }); // Profile check
       mockDynamoSend.mockResolvedValueOnce({ Item: null }); // Incident check
       mockDynamoSend.mockResolvedValueOnce({ Item: null }); // Verification check
       mockDynamoSend.mockResolvedValueOnce({
@@ -112,7 +124,7 @@ describe("ws messaging engine", () => {
           authorizer: { principalId: "comp-1", role: "USER" },
         },
         body: JSON.stringify({
-          appealId: "app-1",
+          appealId: "comp-1",
           appealCompanyId: "comp-1",
           messageId: "msg-1",
           text: "Hola",
@@ -125,6 +137,7 @@ describe("ws messaging engine", () => {
     });
 
     it("should route appeal message to target connection IDs and ignore sender connection", async () => {
+      mockDynamoSend.mockResolvedValueOnce({ Item: null }); // Profile check
       mockDynamoSend.mockResolvedValueOnce({ Item: null }); // Incident check
       mockDynamoSend.mockResolvedValueOnce({ Item: null }); // Verification check
       mockDynamoSend.mockResolvedValueOnce({ Items: [] }); // Duplicate check
@@ -147,7 +160,7 @@ describe("ws messaging engine", () => {
           authorizer: { principalId: "comp-1", role: "USER" },
         },
         body: JSON.stringify({
-          appealId: "app-1",
+          appealId: "comp-1",
           appealCompanyId: "comp-1",
           text: "Pruebas adjuntas",
         }),
@@ -159,20 +172,20 @@ describe("ws messaging engine", () => {
     });
 
     it("should handle error in appeal status check and handle GoneException on appeal push with attachment", async () => {
-      mockDynamoSend.mockRejectedValueOnce(new Error("Appeal check DB error")); // Error at line 91 (INCIDENT get)
-      mockDynamoSend.mockResolvedValueOnce({}); // PutCommand message with attachment (line 145)
+      mockDynamoSend.mockRejectedValueOnce(new Error("Appeal check DB error")); // Error at profile check
+      mockDynamoSend.mockResolvedValueOnce({}); // PutCommand message with attachment
       mockDynamoSend.mockResolvedValueOnce({
         Item: { sub: "different-owner-sub" },
-      }); // Company profile lookup (line 158) -> triggers line 170
+      }); // Company profile lookup
       mockDynamoSend.mockResolvedValueOnce({
         Items: [{ SK: "WS_CONNECTION#conn-target" }],
       }); // Target connections for company
       mockDynamoSend.mockResolvedValueOnce({ Items: [] }); // Target connections for moderator
-      mockDynamoSend.mockResolvedValueOnce({ Items: [] }); // Target connections for owner sub (line 170)
+      mockDynamoSend.mockResolvedValueOnce({ Items: [] }); // Target connections for owner sub
 
       const goneErr = new Error("Gone");
       (goneErr as any).statusCode = 410;
-      mockApiGwSend.mockRejectedValueOnce(goneErr); // Line 226
+      mockApiGwSend.mockRejectedValueOnce(goneErr);
 
       mockDynamoSend.mockResolvedValueOnce({}); // DeleteCommand stale connection
 
@@ -182,7 +195,7 @@ describe("ws messaging engine", () => {
           authorizer: { principalId: "comp-1", role: "USER" },
         },
         body: JSON.stringify({
-          appealId: "app-1",
+          appealId: "comp-1",
           appealCompanyId: "comp-1",
           text: "Documento adjunto",
           attachmentUrl: "https://s3/evidence.png",
@@ -200,7 +213,10 @@ describe("ws messaging engine", () => {
   describe("sendMessage - Job Chat", () => {
     it("should return 400 if required parameters are missing", async () => {
       const event = {
-        requestContext: { connectionId: "conn-1" },
+        requestContext: {
+          connectionId: "conn-1",
+          authorizer: { principalId: "cand-1" },
+        },
         body: JSON.stringify({}),
       } as any;
 
@@ -212,7 +228,10 @@ describe("ws messaging engine", () => {
       mockDynamoSend.mockResolvedValueOnce({ Item: null });
 
       const event = {
-        requestContext: { connectionId: "conn-1" },
+        requestContext: {
+          connectionId: "conn-1",
+          authorizer: { principalId: "cand-1" },
+        },
         body: JSON.stringify({
           jobId: "job-1",
           candidateId: "cand-1",
@@ -273,7 +292,9 @@ describe("ws messaging engine", () => {
       mockDynamoSend.mockResolvedValueOnce({
         Item: { PK: "VACANCY#job-1", empresaUuid: "comp-1" },
       }); // Vacancy get
-      mockDynamoSend.mockResolvedValueOnce({ Item: null }); // Application check
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: { PK: "VACANCY#job-1", SK: "APP#cand-1", status: "ENVIADO" },
+      }); // Application check (canonical)
       mockDynamoSend.mockResolvedValueOnce({}); // PutCommand message
       mockDynamoSend.mockResolvedValueOnce({
         Items: [{ SK: "WS_CONNECTION#conn-recipient" }],
@@ -304,7 +325,9 @@ describe("ws messaging engine", () => {
       mockDynamoSend.mockResolvedValueOnce({
         Item: { PK: "VACANCY#job-1", empresaUuid: "comp-1" },
       }); // Vacancy get
-      mockDynamoSend.mockRejectedValueOnce(new Error("App check DB error")); // App check catch (line 300)
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: { PK: "VACANCY#job-1", SK: "APP#cand-1", status: "ENVIADO" },
+      }); // Application check
       mockDynamoSend.mockResolvedValueOnce({}); // PutCommand message
       mockDynamoSend.mockResolvedValueOnce({
         Items: [{ SK: "WS_CONNECTION#conn-500" }],
@@ -329,11 +352,58 @@ describe("ws messaging engine", () => {
       expect(res.statusCode).toBe(200);
     });
 
+    it("should fail closed when the application lookup errors", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: { PK: "VACANCY#job-1", empresaUuid: "comp-1" },
+      }); // Vacancy get
+      mockDynamoSend.mockRejectedValueOnce(new Error("App check DB error"));
+
+      const event = {
+        requestContext: {
+          connectionId: "conn-1",
+          authorizer: { principalId: "cand-1" },
+        },
+        body: JSON.stringify({
+          jobId: "job-1",
+          candidateId: "cand-1",
+          text: "Hola",
+        }),
+      } as any;
+
+      const res = await sendMessage(event);
+      expect(res.statusCode).toBe(403);
+    });
+
+    it("should reject sending without an existing application", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: { PK: "VACANCY#job-1", empresaUuid: "comp-1" },
+      }); // Vacancy get
+      mockDynamoSend.mockResolvedValueOnce({ Item: null }); // canonical app
+      mockDynamoSend.mockResolvedValueOnce({ Item: null }); // legacy app
+
+      const event = {
+        requestContext: {
+          connectionId: "conn-1",
+          authorizer: { principalId: "cand-1" },
+        },
+        body: JSON.stringify({
+          jobId: "job-1",
+          candidateId: "cand-1",
+          text: "Hola",
+        }),
+      } as any;
+
+      const res = await sendMessage(event);
+      expect(res.statusCode).toBe(403);
+    });
+
     it("should cleanup stale connection if PostToConnection throws 410", async () => {
       mockDynamoSend.mockResolvedValueOnce({
         Item: { PK: "VACANCY#job-1", empresaUuid: "comp-1" },
       });
-      mockDynamoSend.mockResolvedValueOnce({ Item: null });
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: { PK: "VACANCY#job-1", SK: "APP#cand-1", status: "ENVIADO" },
+      });
       mockDynamoSend.mockResolvedValueOnce({});
       mockDynamoSend.mockResolvedValueOnce({
         Items: [{ SK: "WS_CONNECTION#stale-conn" }],
@@ -363,11 +433,56 @@ describe("ws messaging engine", () => {
       expect(res.statusCode).toBe(200);
     });
 
+    it("should resolve sender identity from the stored connection when authorizer context is absent", async () => {
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: { userId: "cand-1", role: "CANDIDATO" },
+      }); // WS connection lookup
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: { PK: "VACANCY#job-1", empresaUuid: "comp-1" },
+      }); // Vacancy get
+      mockDynamoSend.mockResolvedValueOnce({
+        Item: { PK: "VACANCY#job-1", SK: "APP#cand-1", status: "ENVIADO" },
+      }); // Application check
+      mockDynamoSend.mockResolvedValueOnce({}); // PutCommand message
+      mockDynamoSend.mockResolvedValueOnce({ Items: [] }); // Recipient connections
+      mockDynamoSend.mockResolvedValueOnce({}); // Offline notification
+
+      const event = {
+        requestContext: { connectionId: "conn-1" },
+        body: JSON.stringify({
+          jobId: "job-1",
+          candidateId: "cand-1",
+          text: "Hola sin authorizer",
+        }),
+      } as any;
+
+      const res = await sendMessage(event);
+      expect(res.statusCode).toBe(200);
+      const putCall = mockDynamoSend.mock.calls
+        .map(([cmd]) => cmd?.params)
+        .find((params) => params?.Item?.PK === "CHAT#job-1#cand-1");
+      expect(putCall?.Item?.senderId).toBe("cand-1");
+    });
+
+    it("should reject sendMessage when no authenticated connection identity is available", async () => {
+      const event = {
+        requestContext: { connectionId: "conn-unknown" },
+        body: JSON.stringify({ jobId: "job-1", candidateId: "cand-1", text: "Hola" }),
+      } as any;
+
+      const res = await sendMessage(event);
+      expect(res.statusCode).toBe(401);
+      expect(mockDynamoSend).toHaveBeenCalled();
+    });
+
     it("should return 500 on unexpected runtime error", async () => {
       mockDynamoSend.mockRejectedValueOnce(new Error("Internal error"));
 
       const event = {
-        requestContext: { connectionId: "conn-1" },
+        requestContext: {
+          connectionId: "conn-1",
+          authorizer: { principalId: "cand-1" },
+        },
         body: JSON.stringify({
           jobId: "job-1",
           candidateId: "cand-1",
@@ -387,6 +502,7 @@ describe("ws messaging engine", () => {
           PK: "SUPPORT#ticket-1",
           SK: "METADATA",
           ticketId: "ticket-1",
+          userId: "user-1",
           status: "RESUELTO",
           assignedModeratorId: "mod-1",
         },
@@ -414,6 +530,7 @@ describe("ws messaging engine", () => {
           PK: "SUPPORT#ticket-2",
           SK: "METADATA",
           ticketId: "ticket-2",
+          userId: "user-2",
           status: "EN_ATENCION",
           chatBlocked: true,
           assignedModeratorId: "mod-1",

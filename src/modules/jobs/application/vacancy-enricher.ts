@@ -178,7 +178,7 @@ export function enrichJobItem(
     lat: item.ubicacion?.lat ?? item.lat ?? 0,
     lng: item.ubicacion?.lng ?? item.lng ?? 0,
     modalidad: item.modalidad || "Presencial",
-    salario: item.salario || 0,
+    salario: isSalaryConfidential ? 0 : item.salario || 0,
     salarioFormatted: formatSalary(item.salario, isSalaryConfidential),
     salarioConfidencial: isSalaryConfidential,
     isSalaryConfidential,

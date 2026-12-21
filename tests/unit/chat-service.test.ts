@@ -31,7 +31,10 @@ describe("ChatService", () => {
   });
 
   it("persists 1:1 application messages, broadcasts and rejects duplicates by clientMessageId", async () => {
-    fake.seed([{ PK: "VACANCY#job-1", SK: "METADATA", empresaUuid: "org-1" }]);
+    fake.seed([
+      { PK: "VACANCY#job-1", SK: "METADATA", empresaUuid: "org-1" },
+      { PK: "VACANCY#job-1", SK: "APP#cand-1", status: "ENVIADO" },
+    ]);
 
     const first = await service.sendApplicationMessage({
       jobId: "job-1",
@@ -105,7 +108,9 @@ describe("ChatService", () => {
   });
 
   it("blocks appeal messages when incident or verification is closed and deduplicates messageId", async () => {
-    fake.seed([{ PK: "INCIDENT#appeal-1", SK: "METADATA", estado: "RESUELTO" }]);
+    fake.seed([
+      { PK: "INCIDENT#appeal-1", SK: "METADATA", estado: "RESUELTO", companyId: "org-1" },
+    ]);
     const closed = await service.sendAppealMessage({
       appealId: "appeal-1",
       companyId: "org-1",
@@ -115,7 +120,9 @@ describe("ChatService", () => {
     });
     expect(closed.outcome).toBe("closed");
 
-    fake.seed([{ PK: "INCIDENT#appeal-2", SK: "METADATA", estado: "EN_REVISION" }]);
+    fake.seed([
+      { PK: "INCIDENT#appeal-2", SK: "METADATA", estado: "EN_REVISION", companyId: "org-1" },
+    ]);
     const first = await service.sendAppealMessage({
       appealId: "appeal-2",
       companyId: "org-1",
@@ -216,6 +223,45 @@ describe("ChatService", () => {
       transport: "http",
     });
     expect(appealIntruder.outcome).toBe("forbidden");
+
+    fake.seed([
+      { PK: "INCIDENT#appeal-foreign", SK: "METADATA", estado: "EN_REVISION", companyId: "org-2" },
+    ]);
+    const crossCompanyAppeal = await service.sendAppealMessage({
+      appealId: "appeal-foreign",
+      companyId: "org-1",
+      senderId: "org-1",
+      text: "Intento de inyectar mensaje en caso ajeno",
+      transport: "http",
+    });
+    expect(crossCompanyAppeal.outcome).toBe("forbidden");
+  });
+
+  it("does not leak support ticket lock state to non-owners", async () => {
+    fake.seed([
+      {
+        PK: "SUPPORT#t-locked",
+        SK: "METADATA",
+        ticketId: "t-locked",
+        userId: "owner-1",
+        status: "RESUELTO",
+        chatBlocked: true,
+        assignedModeratorId: "mod-1",
+        assignedModeratorName: "Mod Secreto",
+      },
+    ]);
+    const res = await service.sendSupportMessage({
+      ticketId: "t-locked",
+      senderId: "intruder",
+      senderRole: "USER",
+      text: "Hola",
+      transport: "http",
+    });
+    expect(res.outcome).toBe("forbidden");
+    if (res.outcome === "forbidden") {
+      expect(res.error).not.toContain("Mod Secreto");
+      expect(res.error).not.toContain("solo lectura");
+    }
   });
 
   it("resolves WS endpoints from requestContext and offline config", () => {

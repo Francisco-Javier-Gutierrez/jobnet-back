@@ -45,6 +45,27 @@ describe("JobNet Email Templates Engine", () => {
     expect(html).toContain("https://dsty3j5u0b31g.cloudfront.net/applicants?jobId=123");
   });
 
+  it("escapes HTML in interpolated fields while preserving safe formatting tags", () => {
+    const html = buildJobNetHtmlEmail({
+      title: 'Aviso <script>alert("x")</script>',
+      recipientName: "<img src=x onerror=alert(1)>",
+      paragraphs: [
+        'Hola <strong>"Empresa & Co"</strong> <img src=x onerror=alert(1)> <em>ok</em>',
+      ],
+      details: [{ label: "Empresa", value: "<b>Evil</b>" }],
+      highlightBox: { title: "Motivo", text: "<script>x</script>" },
+      cta: { text: "Ir", url: 'https://example.com/" onmouseover="alert(1)' },
+    });
+    expect(html).not.toContain("<script>");
+    expect(html).not.toContain("<img src=x");
+    expect(html).not.toContain("<b>Evil</b>");
+    expect(html).not.toContain('onmouseover="alert(1)"');
+    expect(html).toContain("&lt;script&gt;");
+    expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;");
+    expect(html).toContain("<strong>&quot;Empresa &amp; Co&quot;</strong>");
+    expect(html).toContain("<em>ok</em>");
+  });
+
   it("buildJobNetTextEmail generates clean plaintext fallback", () => {
     const text = buildJobNetTextEmail({
       title: "Actualización de Postulación",

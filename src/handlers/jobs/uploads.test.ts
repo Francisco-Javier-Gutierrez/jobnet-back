@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { mockS3Send, mockSESSend, mockGetSignedUrl } = vi.hoisted(() => {
+const { mockS3Send, mockSESSend, mockGetSignedUrl, mockDynamoSend } = vi.hoisted(() => {
   return {
     mockS3Send: vi.fn(),
     mockSESSend: vi.fn(),
     mockGetSignedUrl: vi.fn(),
+    mockDynamoSend: vi.fn(),
   };
 });
 
@@ -14,7 +15,13 @@ vi.mock("@aws-sdk/client-dynamodb", () => ({
 
 vi.mock("@aws-sdk/lib-dynamodb", () => ({
   DynamoDBDocumentClient: {
-    from: () => ({}),
+    from: () => ({ send: mockDynamoSend }),
+  },
+  GetCommand: class {
+    constructor(public params: any) {}
+  },
+  QueryCommand: class {
+    constructor(public params: any) {}
   },
 }));
 
@@ -54,6 +61,8 @@ describe("jobs uploads & emails handlers", () => {
     mockS3Send.mockReset();
     mockSESSend.mockReset();
     mockGetSignedUrl.mockReset();
+    mockDynamoSend.mockReset();
+    mockDynamoSend.mockResolvedValue({ Items: [] });
     mockGetSignedUrl.mockResolvedValue("https://s3.amazonaws.com/presigned-url");
     mockSESSend.mockResolvedValue({});
   });
@@ -121,6 +130,33 @@ describe("jobs uploads & emails handlers", () => {
       expect(JSON.parse(svgByMime.body).error).toContain("no permitido");
     });
 
+    it("should reject extensionless filenames and missing contentType", async () => {
+      const noExt = await getUploadPresignedUrl(
+        {
+          headers: authHeaders,
+          queryStringParameters: {
+            filename: "index",
+            size: "500",
+            folder: "jobs",
+            contentType: "application/pdf",
+          },
+        } as any,
+        {} as any,
+        () => {},
+      );
+      expect(noExt.statusCode).toBe(400);
+
+      const noContentType = await getUploadPresignedUrl(
+        {
+          headers: authHeaders,
+          queryStringParameters: { filename: "cv.pdf", size: "500", folder: "resumes" },
+        } as any,
+        {} as any,
+        () => {},
+      );
+      expect(noContentType.statusCode).toBe(400);
+    });
+
     it("should return 400 if size is missing or invalid", async () => {
       const event1 = { headers: authHeaders, queryStringParameters: { filename: "cv.pdf" } } as any;
       const res1 = await getUploadPresignedUrl(event1, {} as any, () => {});
@@ -140,6 +176,7 @@ describe("jobs uploads & emails handlers", () => {
         queryStringParameters: {
           filename: "video.mp4",
           size: (6 * 1024 * 1024).toString(),
+          contentType: "application/octet-stream",
         },
       } as any;
 
@@ -200,6 +237,7 @@ describe("jobs uploads & emails handlers", () => {
           size: "1024",
           folder: "resumes",
           userId: "victim-user",
+          contentType: "application/pdf",
         },
       } as any;
       const res = await getUploadPresignedUrl(event, {} as any, () => {});
@@ -214,7 +252,11 @@ describe("jobs uploads & emails handlers", () => {
 
       const event = {
         headers: authHeaders,
-        queryStringParameters: { filename: "doc.pdf", size: "100" },
+        queryStringParameters: {
+          filename: "doc.pdf",
+          size: "100",
+          contentType: "application/pdf",
+        },
       } as any;
 
       const res = await getUploadPresignedUrl(event, {} as any, () => {});
@@ -365,6 +407,9 @@ describe("jobs uploads & emails handlers", () => {
       );
       expect(privateDenied.statusCode).toBe(403);
 
+      mockDynamoSend
+        .mockResolvedValueOnce({ Items: [{ SK: "APP#job-1" }] })
+        .mockResolvedValueOnce({ Item: { empresaUuid: "recruiter-1" } });
       const resumeRecruiter = await getViewPresignedUrl(
         {
           headers: { "x-user-id": "recruiter-1", "x-user-role": "ORGANIZACION" },
@@ -374,6 +419,17 @@ describe("jobs uploads & emails handlers", () => {
         () => {},
       );
       expect(resumeRecruiter.statusCode).toBe(200);
+
+      mockDynamoSend.mockResolvedValueOnce({ Items: [] });
+      const unrelatedOrg = await getViewPresignedUrl(
+        {
+          headers: { "x-user-id": "other-org", "x-user-role": "ORGANIZACION" },
+          queryStringParameters: { key: "uploads/resumes/cand-1/cv.pdf" },
+        } as any,
+        {} as any,
+        () => {},
+      );
+      expect(unrelatedOrg.statusCode).toBe(403);
 
       const resumeCandidate = await getViewPresignedUrl(
         {

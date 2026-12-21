@@ -11,6 +11,32 @@ if (!TABLE_NAME || process.env.CONFIRM_DELETE_DATA !== "YES") {
   process.exit(1);
 }
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function batchDelete(batch) {
+  let pending = batch;
+  let deleted = 0;
+  for (let attempt = 0; attempt < 5 && pending.length > 0; attempt += 1) {
+    const response = await client.send(
+      new BatchWriteItemCommand({
+        RequestItems: {
+          [TABLE_NAME]: pending,
+        },
+      }),
+    );
+    const unprocessed = response?.UnprocessedItems?.[TABLE_NAME] || [];
+    deleted += pending.length - unprocessed.length;
+    pending = unprocessed;
+    if (pending.length > 0) {
+      await sleep(100 * 2 ** attempt);
+    }
+  }
+  if (pending.length > 0) {
+    throw new Error(`No se pudieron eliminar ${pending.length} elementos tras varios reintentos.`);
+  }
+  return deleted;
+}
+
 async function run() {
   let lastEvaluatedKey = undefined;
   let itemsToDelete = [];
@@ -43,31 +69,20 @@ async function run() {
 
     while (itemsToDelete.length >= 25) {
       const batch = itemsToDelete.splice(0, 25);
-      await client.send(
-        new BatchWriteItemCommand({
-          RequestItems: {
-            [TABLE_NAME]: batch,
-          },
-        }),
-      );
-      deletedCount += batch.length;
+      deletedCount += await batchDelete(batch);
       console.log(`Deleted ${deletedCount} items...`);
     }
   } while (lastEvaluatedKey);
 
   if (itemsToDelete.length > 0) {
-    await client.send(
-      new BatchWriteItemCommand({
-        RequestItems: {
-          [TABLE_NAME]: itemsToDelete,
-        },
-      }),
-    );
-    deletedCount += itemsToDelete.length;
+    deletedCount += await batchDelete(itemsToDelete);
     console.log(`Deleted ${deletedCount} items...`);
   }
 
   console.log(`Finished. Total deleted items: ${deletedCount}`);
 }
 
-run().catch(console.error);
+run().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

@@ -130,6 +130,6 @@ export const sendAppealMessageHttp: APIGatewayProxyHandler = async (event) => {
     return jsonResponse(200, { success: true, message: result.item });
   } catch (error: unknown) {
     log.error("Error sending appeal message via HTTP", { error: errorMessage(error) });
-    return jsonResponse(500, { error: errorMessage(error) });
+    return jsonResponse(500, { error: "Error interno del servidor" });
   }
 };

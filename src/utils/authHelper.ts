@@ -147,7 +147,14 @@ const resolveLinkedProfileFromDb = async (linkedGoogleSub: string): Promise<Link
   if (!tableName || !linkedGoogleSub) return null;
   try {
     let exclusiveStartKey: Record<string, unknown> | undefined;
+    let pages = 0;
+    const matches: LinkedProfile[] = [];
     do {
+      if (pages >= 20) {
+        console.warn("Linked profile lookup exceeded page cap; failing closed");
+        return null;
+      }
+      pages += 1;
       const result = await getDocumentClient().send(
         new QueryCommand({
           TableName: tableName,
@@ -172,16 +179,22 @@ const resolveLinkedProfileFromDb = async (linkedGoogleSub: string): Promise<Link
           };
         })
         .filter((item) => item.userId && item.role);
-      if (candidates.length > 0) {
-        return (
-          candidates.find((item) => item.role === "ADMIN") ??
-          candidates.find((item) => item.role === "MODERATOR") ??
-          candidates.find((item) => item.role === "ORGANIZACION") ??
-          candidates[0]
-        );
-      }
+      matches.push(...candidates);
       exclusiveStartKey = result.LastEvaluatedKey as Record<string, unknown> | undefined;
     } while (exclusiveStartKey);
+
+    const uniqueMatches = Array.from(
+      new Map(matches.map((item) => [item.userId, item])).values(),
+    );
+    if (uniqueMatches.length === 1) return uniqueMatches[0];
+    if (uniqueMatches.length > 1) {
+      // Multiple profiles linked to the same Google sub is ambiguous; fail closed
+      // instead of silently selecting the most privileged account.
+      console.warn("Multiple profiles linked to the same Google sub; refusing role remap", {
+        count: uniqueMatches.length,
+      });
+      return null;
+    }
     return null;
   } catch (err) {
     console.warn("Could not resolve linked profile from DynamoDB:", {

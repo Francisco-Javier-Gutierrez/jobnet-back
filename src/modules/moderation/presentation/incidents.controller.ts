@@ -71,12 +71,13 @@ export const getIncidents: APIGatewayProxyHandler = async (event) => {
       new ScanCommand({
         TableName: tableName,
         FilterExpression:
-          "SK = :sk AND begins_with(PK, :prefix) AND (estatus = :statusPendiente OR estatus = :statusEvaluacion)",
+          "SK = :sk AND begins_with(PK, :prefix) AND (estatus = :statusPendiente OR estatus = :statusEvaluacion OR estatus = :statusAuditoria)",
         ExpressionAttributeValues: {
           ":sk": "METADATA",
           ":prefix": `${Prefix.INCIDENT}#`,
           ":statusPendiente": "PENDIENTE",
           ":statusEvaluacion": "EVALUACION",
+          ":statusAuditoria": "AUDITORIA",
         },
       }),
     );
@@ -320,12 +321,15 @@ export const createIncident: APIGatewayProxyHandler = async (event) => {
         new ScanCommand({
           TableName: tableName,
           FilterExpression:
-            "SK = :sk AND begins_with(PK, :prefix) AND jobId = :jobId AND fechaCreacion >= :twelveHoursAgo",
+            "SK = :sk AND begins_with(PK, :prefix) AND jobId = :jobId AND fechaCreacion >= :twelveHoursAgo AND (estatus = :stPendiente OR estatus = :stEvaluacion OR estatus = :stAuditoria)",
           ExpressionAttributeValues: {
             ":sk": "METADATA",
             ":prefix": `${Prefix.INCIDENT}#`,
             ":jobId": reportTargetJobId,
             ":twelveHoursAgo": twelveHoursAgo,
+            ":stPendiente": "PENDIENTE",
+            ":stEvaluacion": "EVALUACION",
+            ":stAuditoria": "AUDITORIA",
           },
         }),
       );
@@ -339,34 +343,45 @@ export const createIncident: APIGatewayProxyHandler = async (event) => {
       incidentCount = reporterIds.size;
 
       if (incidentCount >= 5) {
-        autoSuspended = true;
-        const graceLimit = new Date();
-        graceLimit.setDate(graceLimit.getDate() + 15);
-
-        await docClient.send(
-          new UpdateCommand({
-            TableName: tableName,
-            Key: Keys.vacancy(reportTargetJobId),
-            UpdateExpression:
-              "SET estado = :evalState, banderaRevisionObligatoria = :flag, fechaLimiteApelacion = :grace, motivoSuspensionAutomatica = :reason",
-            ExpressionAttributeValues: {
-              ":evalState": "EVALUACION",
-              ":flag": true,
-              ":grace": graceLimit.toISOString(),
-              ":reason":
-                "Suspensión automática por acumulación de 5 o más denuncias en menos de 12 horas (RF-72)",
-            },
-          }),
+        const targetVacancyRes = await docClient.send(
+          new GetCommand({ TableName: tableName, Key: Keys.vacancy(reportTargetJobId) }),
         );
+        const targetVacancy = optionalRecord(targetVacancyRes.Item);
+        if (targetVacancy) {
+          const alreadyUnderReview =
+            targetVacancy.banderaRevisionObligatoria === true ||
+            str(targetVacancy.estado).toUpperCase() === "EVALUACION";
+          autoSuspended = true;
+          if (!alreadyUnderReview) {
+            const graceLimit = new Date();
+            graceLimit.setDate(graceLimit.getDate() + 15);
 
-        // RF-73: Registra auditoría automática
-        await saveAuditLog({
-          targetId: reportTargetJobId,
-          targetType: "VACANTE",
-          action: "SUSPENSION_AUTOMATICA_RF72",
-          reason: "Acumulación de 5 o más denuncias en menos de 12 horas (RF-72)",
-          executorId: "SISTEMA_AUTOGUARDIA",
-        });
+            await docClient.send(
+              new UpdateCommand({
+                TableName: tableName,
+                Key: Keys.vacancy(reportTargetJobId),
+                UpdateExpression:
+                  "SET estado = :evalState, banderaRevisionObligatoria = :flag, fechaLimiteApelacion = :grace, motivoSuspensionAutomatica = :reason",
+                ExpressionAttributeValues: {
+                  ":evalState": "EVALUACION",
+                  ":flag": true,
+                  ":grace": graceLimit.toISOString(),
+                  ":reason":
+                    "Suspensión automática por acumulación de 5 o más denuncias en menos de 12 horas (RF-72)",
+                },
+              }),
+            );
+
+            // RF-73: Registra auditoría automática
+            await saveAuditLog({
+              targetId: reportTargetJobId,
+              targetType: "VACANTE",
+              action: "SUSPENSION_AUTOMATICA_RF72",
+              reason: "Acumulación de 5 o más denuncias en menos de 12 horas (RF-72)",
+              executorId: "SISTEMA_AUTOGUARDIA",
+            });
+          }
+        }
       }
     }
 
@@ -474,6 +489,11 @@ export const resolveIncident: APIGatewayProxyHandler = async (event) => {
       }
     }
 
+    const currentStatus = str(incident.estatus).toUpperCase();
+    if (["RESUELTO", "BLOQUEADO", "APROBADO", "RECHAZADO", "CERRADO"].includes(currentStatus)) {
+      return respond(409, { error: "La incidencia ya fue resuelta." });
+    }
+
     const jobId = str(incident.jobId);
     const postId = str(incident.postId);
     const incidentTargetType = str(incident.targetType);
@@ -545,7 +565,12 @@ export const resolveIncident: APIGatewayProxyHandler = async (event) => {
     );
 
     if (incidentTargetType === "CHAT") {
-      const parties = await resolveChatIncidentParties(incident);
+      let parties;
+      try {
+        parties = await resolveChatIncidentParties(incident);
+      } catch (err: unknown) {
+        return respond(400, { error: errorMessage(err) });
+      }
       const timestamp = new Date().toISOString();
       const chatCompanyId = parties.companyId;
       const targetCandidateId = parties.candidateId;
@@ -1047,9 +1072,14 @@ export const resolveIncident: APIGatewayProxyHandler = async (event) => {
           new UpdateCommand({
             TableName: tableName,
             Key: Keys.vacancy(jobId),
-            UpdateExpression: "SET estado = :active, fechaLimiteApelacion = :nullVal",
+            UpdateExpression:
+              "SET estado = :active, suspendida = :notSuspended, oculta = :notHidden, isDeleted = :notDeleted, banderaRevisionObligatoria = :noFlag, motivoSuspensionAutomatica = :nullVal, fechaLimiteApelacion = :nullVal",
             ExpressionAttributeValues: {
               ":active": "Activa",
+              ":notSuspended": false,
+              ":notHidden": false,
+              ":notDeleted": false,
+              ":noFlag": false,
               ":nullVal": null,
             },
           }),
@@ -1157,6 +1187,22 @@ export const resolveIncident: APIGatewayProxyHandler = async (event) => {
           4,
         );
       } else if (action === "block") {
+        const targetProfileRes = await docClient.send(
+          new GetCommand({ TableName: tableName, Key: Keys.profile(targetCompanyId) }),
+        );
+        const targetProfile = optionalRecord(targetProfileRes.Item);
+        if (
+          targetProfile &&
+          operatorRole !== "ADMIN" &&
+          (targetProfile.revokedByRole === "ADMIN" ||
+            targetProfile.dictamenByRole === "ADMIN" ||
+            targetProfile.suspendedByRole === "ADMIN")
+        ) {
+          return respond(403, {
+            error:
+              "Acceso denegado: la organización tiene una resolución de un Administrador Central.",
+          });
+        }
         const timestamp = new Date().toISOString();
         const suspendedIndex = Keys.profileRoleIndex("ORGANIZACION", "SUSPENDIDA");
         await docClient.send(
@@ -1171,13 +1217,17 @@ export const resolveIncident: APIGatewayProxyHandler = async (event) => {
             TableName: tableName,
             Key: Keys.profile(targetCompanyId),
             UpdateExpression:
-              "SET estatus = :st, estadoCuenta = :ec, bloqueada = :b, suspensionStatus = :ss, suspensionReason = :sr, updatedAt = :u, GSI1PK = :gsiPk, GSI1SK = :gsiSk",
+              "SET estatus = :st, estadoCuenta = :ec, bloqueada = :b, suspensionStatus = :ss, suspensionReason = :sr, suspendedByRole = :sbr, suspendedByUserId = :sbu, dictamenByRole = :dbr, dictamenByUserId = :dbu, updatedAt = :u, GSI1PK = :gsiPk, GSI1SK = :gsiSk",
             ExpressionAttributeValues: {
               ":st": "Suspendida",
               ":ec": "SUSPENDIDA",
               ":b": true,
               ":ss": "SUSPENDED",
               ":sr": incidentReason || "Dictamen desfavorable",
+              ":sbr": operatorRole,
+              ":sbu": operatorId,
+              ":dbr": operatorRole,
+              ":dbu": operatorId,
               ":u": timestamp,
               ":gsiPk": suspendedIndex.GSI1PK,
               ":gsiSk": suspendedIndex.GSI1SK,
@@ -1210,6 +1260,22 @@ export const resolveIncident: APIGatewayProxyHandler = async (event) => {
           operatorId,
         );
       } else if (action === "approve") {
+        const targetProfileRes = await docClient.send(
+          new GetCommand({ TableName: tableName, Key: Keys.profile(targetCompanyId) }),
+        );
+        const targetProfile = optionalRecord(targetProfileRes.Item);
+        if (
+          targetProfile &&
+          operatorRole !== "ADMIN" &&
+          (targetProfile.dictamenByRole === "ADMIN" ||
+            targetProfile.suspendedByRole === "ADMIN" ||
+            targetProfile.revokedByRole === "ADMIN")
+        ) {
+          return respond(403, {
+            error:
+              "Acceso denegado: la organización tiene una resolución de un Administrador Central.",
+          });
+        }
         const timestamp = new Date().toISOString();
         const activeIndex = Keys.profileRoleIndex("ORGANIZACION", "ACTIVO");
         await docClient.send(
@@ -1224,12 +1290,15 @@ export const resolveIncident: APIGatewayProxyHandler = async (event) => {
             TableName: tableName,
             Key: Keys.profile(targetCompanyId),
             UpdateExpression:
-              "SET estatus = :st, estadoCuenta = :ec, bloqueada = :b, suspensionStatus = :ss, updatedAt = :u, GSI1PK = :gsiPk, GSI1SK = :gsiSk REMOVE suspensionReason, suspensionGracePeriodEnd",
+              "SET estatus = :st, estadoCuenta = :ec, bloqueada = :b, suspensionStatus = :ss, apelacionIniciada = :ai, revokedByRole = :rbr, revokedByUserId = :rbu, updatedAt = :u, GSI1PK = :gsiPk, GSI1SK = :gsiSk REMOVE suspensionReason, suspensionGracePeriodEnd",
             ExpressionAttributeValues: {
               ":st": "Activa",
               ":ec": "ACTIVO",
               ":b": false,
               ":ss": "CANCELLED",
+              ":ai": false,
+              ":rbr": operatorRole,
+              ":rbu": operatorId,
               ":u": timestamp,
               ":gsiPk": activeIndex.GSI1PK,
               ":gsiSk": activeIndex.GSI1SK,
