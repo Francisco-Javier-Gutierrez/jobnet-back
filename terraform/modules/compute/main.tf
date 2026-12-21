@@ -129,7 +129,7 @@ resource "aws_lambda_function" "api" {
   source_code_hash = filebase64sha256("${var.dist_zips_path}/api.zip")
   role             = aws_iam_role.lambda_exec.arn
   handler          = "index.handler"
-  runtime          = "nodejs20.x"
+  runtime          = "nodejs22.x"
   architectures    = ["arm64"]
   timeout          = 30
   memory_size      = 1024
@@ -171,7 +171,7 @@ resource "aws_lambda_function" "ws" {
   source_code_hash = filebase64sha256("${var.dist_zips_path}/ws.zip")
   role             = aws_iam_role.lambda_exec.arn
   handler          = "index.handler"
-  runtime          = "nodejs20.x"
+  runtime          = "nodejs22.x"
   architectures    = ["arm64"]
   timeout          = 30
   memory_size      = 512
@@ -204,7 +204,7 @@ resource "aws_lambda_function" "ws_authorizer" {
   source_code_hash = filebase64sha256("${var.dist_zips_path}/wsAuthorizer.zip")
   role             = aws_iam_role.lambda_exec.arn
   handler          = "index.handler"
-  runtime          = "nodejs20.x"
+  runtime          = "nodejs22.x"
   architectures    = ["arm64"]
   timeout          = 10
   memory_size      = 256
@@ -233,7 +233,7 @@ resource "aws_lambda_function" "post_confirmation" {
   source_code_hash = filebase64sha256("${var.dist_zips_path}/postConfirmation.zip")
   role             = aws_iam_role.lambda_exec.arn
   handler          = "index.handler"
-  runtime          = "nodejs20.x"
+  runtime          = "nodejs22.x"
   architectures    = ["arm64"]
   timeout          = 30
   memory_size      = 512
@@ -261,7 +261,7 @@ resource "aws_lambda_function" "custom_message" {
   source_code_hash = filebase64sha256("${var.dist_zips_path}/customMessage.zip")
   role             = aws_iam_role.lambda_exec.arn
   handler          = "index.handler"
-  runtime          = "nodejs20.x"
+  runtime          = "nodejs22.x"
   architectures    = ["arm64"]
   timeout          = 15
   memory_size      = 256
@@ -288,7 +288,7 @@ resource "aws_lambda_function" "suspension_expiry" {
   source_code_hash = filebase64sha256("${var.dist_zips_path}/suspensionExpiry.zip")
   role             = aws_iam_role.lambda_exec.arn
   handler          = "index.handler"
-  runtime          = "nodejs20.x"
+  runtime          = "nodejs22.x"
   architectures    = ["arm64"]
   timeout          = 30
   memory_size      = 512
@@ -315,7 +315,7 @@ resource "aws_lambda_function" "terms_sync" {
   source_code_hash = filebase64sha256("${var.dist_zips_path}/termsSync.zip")
   role             = aws_iam_role.lambda_exec.arn
   handler          = "index.handler"
-  runtime          = "nodejs20.x"
+  runtime          = "nodejs22.x"
   architectures    = ["arm64"]
   timeout          = 60
   memory_size      = 512

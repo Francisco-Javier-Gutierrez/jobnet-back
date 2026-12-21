@@ -63,7 +63,7 @@ foreach ($cfg in $buildConfigs) {
     & npx esbuild $entryFile `
         --bundle `
         --platform=node `
-        --target=node20 `
+        --target=node22 `
         --format=cjs `
         "--outfile=$outFile" `
         "--external:@aws-sdk/*"

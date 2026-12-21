@@ -13,10 +13,10 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: "npm"
 
       - name: Install Dependencies
@@ -42,7 +42,7 @@ jobs:
             npx esbuild "$entry" \
               --bundle \
               --platform=node \
-              --target=node20 \
+              --target=node22 \
               --format=cjs \
               --outfile="dist/lambdas/$name/index.js" \
               --external:@aws-sdk/*
